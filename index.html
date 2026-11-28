@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Lumen Reader</title>
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <header class="titlebar" data-tauri-drag-region>
+      <button class="tb-logo" id="btn-home" title="Home (Ctrl+H)"></button>
+      <div class="tabs" id="tabs" data-tauri-drag-region></div>
+      <button class="tab-add icon-btn" id="btn-newtab" title="Open file (Ctrl+O)"></button>
+      <div class="drag-fill" data-tauri-drag-region></div>
+      <div class="win-controls" id="win-controls">
+        <button id="win-min" title="Minimize"></button>
+        <button id="win-max" title="Maximize"></button>
+        <button id="win-close" class="close" title="Close"></button>
+      </div>
+    </header>
+
+    <nav class="toolbar" id="toolbar">
+      <div class="group">
+        <button class="icon-btn" id="btn-sidebar" title="Contents (F9)"></button>
+        <button class="icon-btn" id="btn-open" title="Open (Ctrl+O)"></button>
+      </div>
+      <div class="group nav-group">
+        <button class="icon-btn" id="btn-prev" title="Previous (←)"></button>
+        <div class="page-box" id="page-box" title="Go to page (Ctrl+G)">
+          <input id="page-input" type="text" inputmode="numeric" spellcheck="false" />
+          <span id="page-total"></span>
+        </div>
+        <button class="icon-btn" id="btn-next" title="Next (→)"></button>
+      </div>
+      <div class="group pdf-only">
+        <button class="icon-btn" id="btn-zoom-out" title="Zoom out (−)"></button>
+        <button class="zoom-label" id="zoom-label" title="Zoom presets">100%</button>
+        <button class="icon-btn" id="btn-zoom-in" title="Zoom in (+)"></button>
+        <span class="sep"></span>
+        <button class="icon-btn" id="btn-fit-width" title="Fit width (Ctrl+2)"></button>
+        <button class="icon-btn" id="btn-fit-page" title="Fit page (Ctrl+0)"></button>
+        <button class="icon-btn" id="btn-spread" title="Two pages (Ctrl+6)"></button>
+        <button class="icon-btn" id="btn-rotate" title="Rotate (Ctrl+R)"></button>
+      </div>
+      <div class="group book-only">
+        <button class="icon-btn txt" id="btn-font-dec" title="Smaller text (−)">A<sup>−</sup></button>
+        <button class="icon-btn txt big" id="btn-font-inc" title="Larger text (+)">A<sup>+</sup></button>
+      </div>
+      <div class="spacer"></div>
+      <div class="group">
+        <button class="icon-btn" id="btn-search" title="Find (Ctrl+F)"></button>
+        <button class="icon-btn" id="btn-theme" title="Toggle dark mode (Ctrl+D)"></button>
+        <button class="icon-btn" id="btn-full" title="Reading mode (F11)"></button>
+        <button class="icon-btn" id="btn-settings" title="Settings (Ctrl+,)"></button>
+      </div>
+    </nav>
+
+    <main class="main">
+      <aside class="side-panel" id="sidebar">
+        <div class="side-tabs" id="side-tabs">
+          <button data-pane="toc" class="active">Contents</button>
+          <button data-pane="pages" class="pdf-only">Pages</button>
+          <button data-pane="results">Search</button>
+          <span class="side-ink" id="side-ink"></span>
+        </div>
+        <div class="side-panes">
+          <div class="pane active" data-pane="toc" id="pane-toc"></div>
+          <div class="pane" data-pane="pages" id="pane-pages"></div>
+          <div class="pane" data-pane="results" id="pane-results"></div>
+        </div>
+        <div class="side-resizer" id="side-resizer"></div>
+      </aside>
+      <section class="stage" id="stage">
+        <div class="home" id="home"></div>
+        <div class="findbar" id="findbar">
+          <span class="find-ico"></span>
+          <input id="find-input" placeholder="Find in document" spellcheck="false" />
+          <span class="find-count" id="find-count"></span>
+          <button class="chip" id="find-case" title="Match case">Aa</button>
+          <button class="chip" id="find-word" title="Whole words"><u>ab</u></button>
+          <button class="icon-btn sm" id="find-prev" title="Previous (Shift+F3)"></button>
+          <button class="icon-btn sm" id="find-next" title="Next (F3)"></button>
+          <button class="icon-btn sm" id="find-close" title="Close (Esc)"></button>
+        </div>
+        <div class="nav-zone left" id="zone-left"></div>
+        <div class="nav-zone right" id="zone-right"></div>
+      </section>
+    </main>
+
+    <footer class="statusbar" id="statusbar">
+      <span class="chapter" id="st-chapter"></span>
+      <input type="range" id="st-progress" min="0" max="1" step="0.0001" value="0" />
+      <span class="loc" id="st-loc"></span>
+      <span class="pct" id="st-pct"></span>
+    </footer>
+  </div>
+
+  <div class="popover settings" id="settings-pop" role="dialog" aria-label="Settings"></div>
+  <div class="popover menu" id="zoom-pop"></div>
+  <div class="drop-overlay" id="drop-overlay"><div><div class="drop-ico"></div><b>Drop to open</b><span>PDF · EPUB · MOBI · AZW3 · FB2 · CBZ</span></div></div>
+  <div class="toasts" id="toasts"></div>
+  <dialog class="dlg" id="dlg"></dialog>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

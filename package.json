@@ -1,0 +1,24 @@
+{
+  "name": "lumen-reader",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "app:dev": "tauri dev",
+    "app:build": "tauri build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.12.5",
+    "@tauri-apps/plugin-dialog": "2.8.4",
+    "@tauri-apps/plugin-opener": "2.7.3",
+    "pdfjs-dist": "6.5.438"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.6",
+    "vite": "8.4.0"
+  }
+}
