@@ -1,0 +1,33 @@
+# Lumen Reader — working notes
+
+Small, modern Windows 11 document reader (PDF, EPUB, MOBI/AZW3, FB2, CBZ), similar in spirit to SumatraPDF.
+Repo: https://github.com/Recon1772/lumen-reader · Released: v1.0.0 (NSIS .exe 3.5 MB, .msi 4.1 MB).
+
+## Stack
+- Tauri 2 shell (`src-tauri/`, Rust): file reading (`read_file` returns raw bytes), single-instance (a second launch opens a new tab), launch-arg files, Mica backdrop, dialog and opener plugins. The release profile is size-optimised.
+- UI: plain JS + CSS via Vite (`src/`). No framework.
+  - `main.js`: tabs, toolbar, sidebar (contents / pages / search), find bar, settings popover, home screen, shortcuts, drag and drop, session restore.
+  - `pdf-viewer.js`: wraps pdf.js `PDFViewer` (continuous scroll, find controller, thumbnails, zoom that accumulates small wheel steps).
+  - `book-viewer.js`: wraps vendored foliate-js `<foliate-view>`. Keys and wheel events inside the book iframe are forwarded to the host.
+  - `platform.js`: Tauri/browser abstraction. The UI also runs in a plain browser.
+  - `store.js`: settings, recents (with cover data URLs), per-file positions, session, all in localStorage.
+- `src/vendor/foliate/`: subset of foliate-js (MIT), with the PDF branch removed from `view.js` because PDFs go to pdf.js. The upstream commit is in `VERSION`.
+- `vite.config.js` copies pdf.js cmaps, standard_fonts, iccs and wasm (openjpeg, jbig2, qcms) into `public/pdfjs/` (gitignored).
+
+## Gotchas learned
+- `pdfjs-dist/web/pdf_viewer.css` defines `.sidebar`, so our panel is `.side-panel`. Check for class collisions with that CSS.
+- `pdf_viewer.mjs` needs `globalThis.pdfjsLib` set before it is imported, which is why it is imported dynamically.
+- The `mica` class is added only on Windows 11 (`userAgentData` platformVersion >= 13). The window is transparent, so without that class the backgrounds must stay opaque.
+- Popover and find-bar inputs keep focus after they close. Blur them and refocus the viewer, otherwise shortcuts stop working.
+
+## Build / release
+- Dev in browser: `npm run dev` (port 1420). Desktop: `npm run app:dev` / `npm run app:build` on Windows.
+- CI: `.github/workflows/build-windows.yml` builds .exe and .msi on windows-latest. It runs on a `v*` tag push, or by manual dispatch with an optional `release_tag` input that creates the tag and the GitHub Release.
+- Cloud sessions: the agent proxy blocks git tag pushes and the REST tag/ref API, so release via manual dispatch with `release_tag`. `gh` GraphQL commands (such as `gh release view`) are blocked; use `gh api repos/...`. CI artifacts can't be downloaded (blob host blocked).
+- Linux cross-build works: `npx tauri build --target x86_64-pc-windows-gnu --bundles nsis` (needs nsis and mingw-w64).
+
+## Status / next ideas
+- Not yet run on real Windows. Still to check: Mica, window controls, Explorer double-click and file associations, drag and drop of file paths.
+- Only tested with generated samples (a Chromium-printed PDF, a hand-made EPUB3, an uncompressed MOBI6). Real Kindle files (compressed, KF8) are untested.
+- Installer is unsigned (SmartScreen warning).
+- Possible features: annotations and highlights, bookmarks, text-to-speech (foliate `tts.js` is vendored but unused), print, comic-book two-page mode, translations.
