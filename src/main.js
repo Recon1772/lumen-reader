@@ -1,5 +1,5 @@
 import { icons } from './icons.js'
-import { settings, saveSettings, recents, positions, session, docKey } from './store.js'
+import { settings, saveSettings, recents, positions, session, docKey, marks, uid, HL_COLORS, hlColor } from './store.js'
 import {
   isTauri, pickFiles, loadSource, fileExists, takeLaunchFiles, onOpenFiles, onDropPaths,
   windowApi, basename, openExternal, FILE_EXTS,
@@ -28,7 +28,7 @@ for (const [id, ic] of Object.entries({
   'btn-sidebar': 'sidebar', 'btn-open': 'open', 'btn-prev': 'left', 'btn-next': 'right',
   'btn-zoom-out': 'zoomOut', 'btn-zoom-in': 'zoomIn', 'btn-fit-width': 'fitWidth', 'btn-fit-page': 'fitPage',
   'btn-rotate': 'rotate', 'btn-spread': 'spread', 'btn-search': 'search', 'btn-full': 'fullscreen',
-  'btn-settings': 'settings', 'find-prev': 'up', 'find-next': 'down', 'find-close': 'close',
+  'btn-settings': 'settings', 'btn-bookmark': 'bookmark', 'btn-hl-menu': 'down', 'find-prev': 'up', 'find-next': 'down', 'find-close': 'close',
 })) $('#' + id).innerHTML = icons[ic]
 $('.find-ico').innerHTML = icons.search
 $('.drop-ico').innerHTML = icons.open
@@ -121,6 +121,8 @@ async function openOne(src) {
     wireViewer(tab)
     await viewer.open(file, saved)
     if (!tabs.includes(tab)) return viewer.destroy()
+    tab.marks = marks.get(tab.key)
+    viewer.setHighlights(tab.marks.highlights)
     tab.loading = false
     tab.host.classList.remove('loading')
     tab.host.querySelector('.loader')?.remove()
@@ -150,12 +152,20 @@ function wireViewer(tab) {
   v.on('relocate', loc => {
     tab.loc = loc
     persist()
-    if (tab === active) { updateLocation(); highlightToc() }
+    if (tab === active) { updateLocation(); highlightToc(); updateBookmarkBtn(); hideSelbar() }
   })
   v.on('zoom', () => tab === active && updateZoomLabel())
   v.on('find', c => tab === active && v.type === 'pdf' && setFindCount(c))
   v.on('ctrlwheel', dy => changeFont(dy < 0 ? 1 : -1))
   v.on('external-link', openExternal)
+  // selection toolbar / highlighter
+  v.on('selectend', e => onSelectEnd(tab, e))
+  v.on('pointerdown', hideSelbar)
+  v.on('annotation-click', ({ id, rect }) => tab === active && rect && showSelbar(rect, { id }))
+  if (v.type === 'pdf') {
+    v.scroller.addEventListener('pointerup', e => { if (e.button === 0) setTimeout(() => onSelectEnd(tab, e), 0) })
+    v.scroller.addEventListener('scroll', hideSelbar, { passive: true })
+  }
   v.on('click', () => { closePopovers(); if (document.documentElement.classList.contains('reading')) toggleChrome() })
 }
 
@@ -166,6 +176,7 @@ function activate(tab) {
   }
   active = tab
   closeFind(true)
+  hideSelbar()
   $('#home').classList.toggle('active', !tab)
   if (tab) {
     tab.host.classList.add('active')
@@ -207,6 +218,7 @@ function updateChrome() {
   updateLocation()
   updateZoomLabel()
   $('#btn-spread').classList.toggle('on', settings.pdfSpread > 0)
+  updateBookmarkBtn()
 }
 
 function updateLocation() {
@@ -300,6 +312,9 @@ const act = {
     activate(tabs[(i + d + tabs.length) % tabs.length])
   },
   goto: () => { if (active) $('#page-input').focus() },
+  bookmark: () => toggleBookmark(),
+  highlight: () => active?.viewer?.selectionRect?.() ? addHighlight() : setHlMode(),
+  define: () => defineSelection(),
 }
 
 const bind = (id, fn) => $('#' + id)?.addEventListener('click', () => fn())
@@ -310,6 +325,8 @@ bind('btn-fit-width', act.fitWidth); bind('btn-fit-page', act.fitPage)
 bind('btn-rotate', act.rotate); bind('btn-spread', act.spread)
 bind('btn-sidebar', act.sidebar); bind('btn-search', act.find); bind('btn-theme', act.theme)
 bind('btn-full', act.fullscreen); bind('btn-settings', act.settings)
+bind('btn-bookmark', act.bookmark); bind('btn-hl', () => setHlMode())
+$('#btn-hl-menu').addEventListener('click', e => { renderHlPop(); togglePopover($('#hl-pop'), e.currentTarget) })
 bind('btn-font-inc', () => changeFont(1)); bind('btn-font-dec', () => changeFont(-1))
 bind('win-min', windowApi.minimize); bind('win-max', windowApi.toggleMaximize); bind('win-close', windowApi.close)
 $('#zone-left').addEventListener('click', act.prev)
@@ -405,6 +422,7 @@ function renderSidebar() {
   if (active) active.thumbsBuilt = false
   if (currentPane === 'pages' && active?.viewer?.type !== 'pdf') showPane('toc')
   renderResults()
+  renderMarks()
   if (!active || active.loading) return
   if (!active.toc?.length) {
     toc.append(h('div', { class: 'empty' }, h('div', { html: icons.toc }), 'This document has no table of contents'))
@@ -635,6 +653,316 @@ function markResult() {
   el?.scrollIntoView({ block: 'nearest' })
 }
 
+// ---------------------------------------------------------------- bookmarks & highlights
+const saveMarks = tab => tab?.key && tab.marks && marks.set(tab.key, tab.marks)
+const STYLE_LABEL = { highlight: 'Highlighter', underline: 'Marker pen' }
+
+function currentBookmark() {
+  const v = active?.viewer
+  if (!v || active.loading || !active.marks) return null
+  return active.marks.bookmarks.find(b => v.isBookmarked(b)) ?? null
+}
+function updateBookmarkBtn() {
+  const on = !!currentBookmark()
+  const btn = $('#btn-bookmark')
+  if (btn.classList.contains('on') === on && btn.childElementCount) return
+  btn.classList.toggle('on', on)
+  btn.innerHTML = on ? icons.bookmarkOn : icons.bookmark
+  btn.title = on ? 'Remove bookmark (B)' : 'Bookmark this page (B)'
+}
+function toggleBookmark() {
+  const tab = active, v = tab?.viewer
+  if (!v || tab.loading || !tab.marks) return
+  const cur = currentBookmark()
+  if (cur) {
+    tab.marks.bookmarks = tab.marks.bookmarks.filter(b => b !== cur)
+    toast('Bookmark removed', 'mini')
+  } else {
+    const target = v.bookmarkTarget()
+    if (!target) return
+    tab.marks.bookmarks.push({ id: uid(), ...target, created: Date.now() })
+    toast('Bookmarked · ' + target.label, 'mini')
+  }
+  saveMarks(tab)
+  updateBookmarkBtn()
+  renderMarks()
+}
+
+// highlighter tool: colour, style and "always on" mode
+let hlMode = false
+function updateHlButton() {
+  $('#btn-hl').classList.toggle('on', hlMode)
+  $('#btn-hl').style.setProperty('--c', hlColor(settings.hlColor))
+  $('#btn-hl').innerHTML = (settings.hlStyle === 'underline' ? icons.underline : icons.highlighter) + '<span class="hl-swatch"></span>'
+  document.documentElement.classList.toggle('hl-mode', hlMode)
+}
+function setHlMode(on) {
+  hlMode = on ?? !hlMode
+  updateHlButton()
+  if (hlMode) {
+    // text already selected? mark it straight away
+    if (active?.viewer?.selectionRect?.()) addHighlight()
+    else toast(`${STYLE_LABEL[settings.hlStyle]} on: select text to mark it`, 'mini')
+  }
+}
+function renderHlPop() {
+  const pop = $('#hl-pop')
+  pop.innerHTML = ''
+  pop.append(
+    h('div', { class: 'pop-title' }, 'Colour'),
+    h('div', { class: 'swatches' }, Object.entries(HL_COLORS).map(([name, c]) => h('button', {
+      class: settings.hlColor === name ? 'on' : '', style: `--c:${c}`, title: name[0].toUpperCase() + name.slice(1),
+      onclick: () => { settings.hlColor = name; saveSettings(); updateHlButton(); renderHlPop() },
+    }))),
+    h('div', { class: 'pop-title' }, 'Style'),
+    h('div', { class: 'seg' }, Object.entries(STYLE_LABEL).map(([k, label]) => h('button', {
+      class: settings.hlStyle === k ? 'on' : '',
+      onclick: () => { settings.hlStyle = k; saveSettings(); updateHlButton(); renderHlPop() },
+    }, label))),
+    h('label', { class: 'switch' }, h('span', {}, 'Mark every selection'),
+      Object.assign(h('input', { type: 'checkbox', onchange: e => setHlMode(e.target.checked) }), { checked: hlMode }), h('i')),
+  )
+}
+
+function addHighlight(color = settings.hlColor, style = settings.hlStyle) {
+  const tab = active, v = tab?.viewer
+  if (!v || tab.loading || !tab.marks) return
+  const text = v.getSelectionText().replace(/\s+/g, ' ').trim()
+  const base = { color, style, created: Date.now() }
+  if (v.type === 'pdf') {
+    const parts = v.selectionToHighlights()
+    if (!parts.length) return toast('There is no text to highlight here', 'error')
+    parts.forEach((p, i) => tab.marks.highlights.push({ id: uid(), ...base, ...p, text: i ? `${text} (continued)` : text }))
+  } else {
+    const sel = v.selectionToHighlight()
+    if (!sel) return
+    tab.marks.highlights = tab.marks.highlights.filter(x => x.cfi !== sel.cfi)
+    tab.marks.highlights.push({ id: uid(), ...base, ...sel, label: tab.loc?.chapter ?? '', fraction: tab.loc?.fraction ?? 0 })
+  }
+  v.clearSelection()
+  hideSelbar()
+  commitHighlights(tab)
+}
+function updateHighlight(id, patch) {
+  const tab = active
+  const hl = tab?.marks?.highlights.find(x => x.id === id)
+  if (!hl) return
+  if (patch === null) tab.marks.highlights = tab.marks.highlights.filter(x => x !== hl)
+  else Object.assign(hl, patch)
+  commitHighlights(tab)
+}
+function commitHighlights(tab) {
+  saveMarks(tab)
+  tab.viewer.setHighlights(tab.marks.highlights)
+  if (tab === active) renderMarks()
+}
+
+// floating bar over a selection / an existing highlight
+const selbar = $('#selbar')
+let selState = null
+function hideSelbar() {
+  if (!selbar.classList.contains('open')) return
+  selbar.classList.remove('open')
+  selState = null
+}
+function placeNear(el, rect, gap = 10) {
+  const w = el.offsetWidth, hgt = el.offsetHeight
+  const x = Math.max(8, Math.min(innerWidth - w - 8, (rect.left + rect.right) / 2 - w / 2))
+  let y = rect.top - hgt - gap
+  const below = y < 48
+  if (below) y = Math.min(innerHeight - hgt - 8, rect.bottom + gap)
+  el.style.left = x + 'px'
+  el.style.top = Math.max(8, y) + 'px'
+  el.classList.toggle('below', below)
+}
+function showSelbar(rect, state) {
+  selState = state
+  const hl = state.id ? active?.marks?.highlights.find(x => x.id === state.id) : null
+  const style = hl?.style ?? settings.hlStyle
+  const btn = (ic, title, fn, cls = '') => h('button', { class: 'icon-btn sm ' + cls, title, html: icons[ic], onclick: fn })
+  selbar.innerHTML = ''
+  selbar.append(
+    h('div', { class: 'sel-colors' }, Object.entries(HL_COLORS).map(([name, c]) => h('button', {
+      class: 'dot' + (hl?.color === name ? ' on' : ''), style: `--c:${c}`, title: (hl ? 'Change to ' : 'Highlight ') + name,
+      onclick: () => {
+        settings.hlColor = name; saveSettings(); updateHlButton()
+        if (hl) { updateHighlight(hl.id, { color: name }); hideSelbar() } else addHighlight(name, style)
+      },
+    }))),
+    h('span', { class: 'sep' }),
+    btn('highlighter', 'Highlighter', () => setStyle('highlight'), style === 'highlight' ? 'on' : ''),
+    btn('underline', 'Marker pen (underline)', () => setStyle('underline'), style === 'underline' ? 'on' : ''),
+    h('span', { class: 'sep' }),
+    btn('copy', 'Copy (Ctrl+C)', () => { copyText(hl?.text ?? active.viewer.getSelectionText()); hideSelbar() }),
+    btn('dict', 'Define (D)', () => { const t = hl?.text ?? active.viewer.getSelectionText(); hideSelbar(); defineWord(t, rect) }),
+    ...(hl ? [btn('trash', 'Delete highlight (Del)', () => { updateHighlight(hl.id, null); hideSelbar() }, 'danger')] : []),
+  )
+  function setStyle(s) {
+    settings.hlStyle = s; saveSettings(); updateHlButton()
+    if (hl) { updateHighlight(hl.id, { style: s }); hideSelbar() } else addHighlight(settings.hlColor, s)
+  }
+  selbar.classList.add('open')
+  placeNear(selbar, rect)
+}
+function copyText(t) {
+  t = (t ?? '').trim()
+  if (!t) return
+  navigator.clipboard?.writeText(t).then(() => toast('Copied', 'mini'), () => document.execCommand('copy'))
+}
+function onSelectEnd(tab, e) {
+  if (tab !== active || tab.loading) return
+  const v = tab.viewer
+  const rect = v.selectionRect()
+  if (rect) {
+    if (hlMode) addHighlight()
+    else showSelbar(rect, {})
+  } else if (v.type === 'pdf' && e) {
+    const hit = v.hitTest(e.clientX, e.clientY)
+    if (hit) showSelbar(hit.rect, { id: hit.id })
+  }
+}
+document.addEventListener('pointerdown', e => { if (!e.target.closest('.selbar')) hideSelbar() }, true)
+selbar.addEventListener('mousedown', e => e.preventDefault()) // keep the text selection while clicking
+
+// sidebar pane listing bookmarks and highlights
+function renderMarks() {
+  const pane = $('#pane-marks')
+  pane.innerHTML = ''
+  const tab = active, v = tab?.viewer
+  if (!tab || tab.loading || !tab.marks) return
+  const { bookmarks, highlights } = tab.marks
+  const pct = f => Math.round((f ?? 0) * 100) + '%'
+  const del = fn => h('button', { class: 'mark-x', title: 'Delete', html: icons.close, onclick: e => { e.stopPropagation(); fn() } })
+  const head = (title, n, extra) => h('div', { class: 'marks-head' }, h('b', {}, title), h('span', {}, n ? String(n) : ''), h('div', { class: 'spacer' }), extra)
+
+  const bms = [...bookmarks].sort((a, b) => (a.fraction ?? 0) - (b.fraction ?? 0))
+  pane.append(head('Bookmarks', bms.length,
+    h('button', { class: 'link', onclick: toggleBookmark }, currentBookmark() ? 'Remove this page' : '+ This page')))
+  if (!bms.length) pane.append(h('div', { class: 'marks-empty' }, 'No bookmarks yet. Press ', h('kbd', {}, 'B'), ' to bookmark the current page.'))
+  for (const b of bms) {
+    pane.append(h('div', { class: 'mark-row bm' + (v.isBookmarked(b) ? ' current' : ''), title: b.label, onclick: () => v.goToBookmark(b) },
+      h('span', { class: 'mark-ico', html: icons.bookmarkOn }),
+      h('span', { class: 'mark-label' }, b.label),
+      h('span', { class: 'mark-sub' }, v.type === 'pdf' ? '' : pct(b.fraction)),
+      del(() => { tab.marks.bookmarks = tab.marks.bookmarks.filter(x => x !== b); saveMarks(tab); renderMarks(); updateBookmarkBtn() })))
+  }
+
+  const hls = [...highlights].sort(v.type === 'pdf'
+    ? (a, b) => a.page - b.page || (b.rects[0]?.[3] ?? 0) - (a.rects[0]?.[3] ?? 0)
+    : (a, b) => v.compare(a, b))
+  pane.append(head('Highlights', hls.length))
+  if (!hls.length) pane.append(h('div', { class: 'marks-empty' }, 'Select text to highlight it, or turn on the highlighter with ', h('kbd', {}, 'H'), '.'))
+  for (const x of hls) {
+    pane.append(h('div', { class: `mark-row hl ${x.style}`, style: `--c:${hlColor(x.color)}`, onclick: () => v.goToHighlight(x) },
+      h('div', { class: 'mark-quote' }, h('span', {}, x.text || '…')),
+      h('div', { class: 'mark-meta' }, v.type === 'pdf' ? `Page ${x.page}` : [x.label, pct(x.fraction)].filter(Boolean).join(' · ')),
+      del(() => updateHighlight(x.id, null))))
+  }
+}
+
+// ---------------------------------------------------------------- dictionary
+const dictPop = $('#dict-pop')
+const dictCache = new Map()
+const stripHtml = s => new DOMParser().parseFromString(s ?? '', 'text/html').body.textContent.trim()
+async function fetchJson(url) {
+  const res = await fetch(url, { headers: { accept: 'application/json' } })
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error('HTTP ' + res.status)
+  return res.json()
+}
+async function lookupFreeDictionary(word) {
+  const data = await fetchJson('https://api.dictionaryapi.dev/api/v2/entries/en/' + encodeURIComponent(word))
+  if (!Array.isArray(data) || !data.length) return null
+  const meanings = new Map()
+  for (const e of data) for (const m of e.meanings ?? []) {
+    const list = meanings.get(m.partOfSpeech) ?? []
+    for (const d of m.definitions ?? []) list.push({ d: d.definition, ex: d.example })
+    meanings.set(m.partOfSpeech, list)
+  }
+  const ph = data.flatMap(e => e.phonetics ?? [])
+  return {
+    word: data[0].word, phonetic: data.find(e => e.phonetic)?.phonetic ?? ph.find(p => p.text)?.text ?? '',
+    audio: ph.find(p => p.audio)?.audio ?? '',
+    meanings: [...meanings].map(([pos, defs]) => ({ pos, defs })), source: 'Free Dictionary API',
+  }
+}
+async function lookupWiktionary(word, lang) {
+  const data = await fetchJson('https://en.wiktionary.org/api/rest_v1/page/definition/' + encodeURIComponent(word.replace(/ /g, '_')))
+  if (!data || typeof data !== 'object') return null
+  const entries = data[lang] ?? data.en ?? Object.values(data).find(Array.isArray)
+  if (!entries?.length) return null
+  const meanings = entries.map(e => ({
+    pos: e.partOfSpeech?.toLowerCase() ?? '',
+    defs: (e.definitions ?? []).map(d => ({ d: stripHtml(d.definition), ex: d.parsedExamples?.[0]?.example ? stripHtml(d.parsedExamples[0].example) : d.examples?.[0] ? stripHtml(d.examples[0]) : '' }))
+      .filter(d => d.d),
+  })).filter(m => m.defs.length)
+  if (!meanings.length) return null
+  return { word, phonetic: '', audio: '', meanings, source: 'Wiktionary', language: entries[0].language }
+}
+async function lookupWord(word, lang) {
+  const key = lang + ':' + word.toLowerCase()
+  if (dictCache.has(key)) return dictCache.get(key)
+  const variants = [...new Set([word, word.toLowerCase()])]
+  let result = null, failed = 0, tries = 0
+  for (const w of variants) {
+    for (const fn of lang === 'en' && !/\s/.test(w) ? [lookupFreeDictionary, lookupWiktionary] : [lookupWiktionary]) {
+      tries++
+      try { result = await fn(w, lang) } catch (e) { console.warn(e); failed++ }
+      if (result) break
+    }
+    if (result) break
+  }
+  if (!result && failed === tries) throw new Error('offline')
+  dictCache.set(key, result)
+  return result
+}
+async function defineWord(text, rect) {
+  const word = (text ?? '').replace(/\s+/g, ' ').trim().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+  if (!word) return toast('Select a word to look it up', 'mini')
+  if (word.split(' ').length > 4 || word.length > 60) return toast('Select a single word or a short phrase to look it up', 'error')
+  rect ??= active?.viewer?.selectionRect?.() ?? { left: innerWidth / 2, right: innerWidth / 2, top: innerHeight / 3, bottom: innerHeight / 3 }
+  const lang = (active?.viewer?.metadata?.language || 'en').slice(0, 2).toLowerCase()
+  const wikt = h('button', { class: 'link', onclick: () => openExternal('https://en.wiktionary.org/wiki/' + encodeURIComponent(word.replace(/ /g, '_'))) },
+    'Wiktionary', h('span', { html: icons.external }))
+  const token = Symbol()
+  dictPop._token = token
+  dictPop.innerHTML = ''
+  dictPop.append(h('div', { class: 'dict-head' }, h('b', {}, word)), h('div', { class: 'dict-loading' }, h('div', { class: 'spinner' }), 'Looking up…'))
+  closePopovers()
+  hideSelbar()
+  dictPop.classList.add('open')
+  placeNear(dictPop, rect)
+  let r
+  try { r = await lookupWord(word, lang) } catch {
+    if (dictPop._token !== token) return
+    dictPop.querySelector('.dict-loading').replaceWith(h('div', { class: 'dict-msg' },
+      'Couldn’t reach the dictionary. Check your internet connection.'), h('div', { class: 'dict-foot' }, wikt))
+    return
+  }
+  if (dictPop._token !== token) return
+  dictPop.innerHTML = ''
+  if (!r) {
+    dictPop.append(h('div', { class: 'dict-head' }, h('b', {}, word)),
+      h('div', { class: 'dict-msg' }, 'No definition found.'), h('div', { class: 'dict-foot' }, wikt))
+  } else {
+    const audio = r.audio ? h('button', { class: 'icon-btn sm', title: 'Pronounce', html: icons.speaker, onclick: () => new Audio(r.audio).play().catch(() => {}) }) : null
+    dictPop.append(
+      h('div', { class: 'dict-head' }, h('b', {}, r.word), r.phonetic ? h('span', { class: 'dict-ph' }, r.phonetic) : null, audio,
+        r.language && r.language !== 'English' ? h('span', { class: 'dict-lang' }, r.language) : null),
+      h('div', { class: 'dict-body' }, r.meanings.slice(0, 6).map(m => h('div', { class: 'dict-pos' },
+        m.pos ? h('i', {}, m.pos) : null,
+        h('ol', {}, m.defs.slice(0, 4).map(d => h('li', {}, d.d, d.ex ? h('q', {}, d.ex) : null)))))),
+      h('div', { class: 'dict-foot' }, h('span', {}, r.source), wikt))
+  }
+  placeNear(dictPop, rect)
+}
+function defineSelection() {
+  const v = active?.viewer
+  if (!v || active.loading) return
+  const rect = v.selectionRect?.()
+  defineWord(v.getSelectionText(), rect)
+}
+
 // ---------------------------------------------------------------- popovers
 function togglePopover(pop, anchor) {
   const open = pop.classList.contains('open')
@@ -655,7 +983,7 @@ function closePopovers() {
   }
 }
 document.addEventListener('pointerdown', e => {
-  if (!e.target.closest('.popover, #btn-settings, #zoom-label')) closePopovers()
+  if (!e.target.closest('.popover, .selbar, #btn-settings, #zoom-label, #btn-hl-menu')) closePopovers()
 })
 
 // ---------------------------------------------------------------- settings
@@ -706,7 +1034,7 @@ function renderSettings() {
     toggle('pdfNight', 'Dark pages in dark theme', applyTheme),
     h('h3', {}, 'General'),
     toggle('restoreTabs', 'Reopen last documents on start'),
-    h('div', { class: 'about' }, h('span', { html: icons.logo }), h('span', {}, 'Lumen Reader 1.0 · ', h('a', { href: '#', onclick: e => { e.preventDefault(); showShortcuts() } }, 'Keyboard shortcuts'))),
+    h('div', { class: 'about' }, h('span', { html: icons.logo }), h('span', {}, `Lumen Reader ${__APP_VERSION__} · `, h('a', { href: '#', onclick: e => { e.preventDefault(); showShortcuts() } }, 'Keyboard shortcuts'))),
   )
 }
 
@@ -788,6 +1116,8 @@ function showShortcuts() {
     ['+ / −', 'Zoom (PDF) · text size (books)'], ['Ctrl+0', 'Fit page'], ['Ctrl+1', 'Actual size'], ['Ctrl+2', 'Fit width'],
     ['Ctrl+6', 'Two-page view'], ['Ctrl+R', 'Rotate'], ['F9 / Ctrl+B', 'Contents sidebar'], ['F11 / F5', 'Reading mode'],
     ['Ctrl+D', 'Dark mode'], ['Ctrl+,', 'Settings'],
+    ['B', 'Bookmark this page'], ['H', 'Highlight selection · highlighter on/off'], ['D', 'Look up selected word'],
+    ['Del', 'Delete selected highlight'], ['Esc', 'Close popup · highlighter off'],
   ]
   dlg.innerHTML = ''
   dlg.append(h('form', { method: 'dialog', class: 'shortcuts' }, h('h3', {}, 'Keyboard shortcuts'),
@@ -839,7 +1169,8 @@ function onKey(e) {
     case 'F3': return run(() => { if (!findbar.classList.contains('open')) openFind(); else runFind(e.shiftKey, true) })
     case 'F7': case 'F1': return e.preventDefault()
     case 'Escape':
-      if ($('.popover.open')) return run(closePopovers)
+      if (selbar.classList.contains('open') || $('.popover.open')) return run(() => { hideSelbar(); closePopovers() })
+      if (hlMode) return run(() => setHlMode(false))
       if (findbar.classList.contains('open')) return run(() => closeFind())
       if (document.documentElement.classList.contains('reading')) return run(() => toggleReading(false))
       return
@@ -856,6 +1187,10 @@ function onKey(e) {
     case '+': case '=': return run(act.zoomIn)
     case '-': return run(act.zoomOut)
     case 'r': return pdf && run(() => act.rotate(90))
+    case 'b': case 'B': return run(act.bookmark)
+    case 'h': case 'H': return run(act.highlight)
+    case 'd': case 'D': return run(act.define)
+    case 'Delete': if (selState?.id) return run(() => { updateHighlight(selState.id, null); hideSelbar() }); return
   }
   if (!pdf) {
     switch (k) {
@@ -896,6 +1231,7 @@ if (!onDropPaths(onDropped, showDrop)) {
 
 // ---------------------------------------------------------------- boot
 applyTheme()
+updateHlButton()
 activate(null)
 onOpenFiles(openPaths)
 addEventListener('resize', debounce(moveInk, 100))

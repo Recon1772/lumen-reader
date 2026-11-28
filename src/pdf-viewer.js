@@ -2,6 +2,7 @@
 import * as pdfjsLib from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import 'pdfjs-dist/web/pdf_viewer.css'
+import { hlColor } from './store.js'
 
 globalThis.pdfjsLib = pdfjsLib
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
@@ -44,6 +45,11 @@ export class PdfDocView {
       this.#emitLocation()
       this.#emit('ready')
     })
+    // user highlights live in a layer inside each page's canvas wrapper (below the text layer)
+    this.highlights = []
+    const redraw = e => this.#drawHighlights(e.pageNumber)
+    this.eventBus.on('pagerender', redraw)
+    this.eventBus.on('pagerendered', redraw)
     this.eventBus.on('scalechanging', e => this.#emit('zoom', { scale: e.scale, preset: e.presetValue }))
     this.eventBus.on('updatefindmatchescount', e => this.#emit('find', e.matchesCount))
     this.eventBus.on('updatefindcontrolstate', e => this.#emit('find', { ...e.matchesCount, state: e.state }))
@@ -176,6 +182,105 @@ export class PdfDocView {
     } catch { return null }
   }
 
+  // ---- highlights. Rects are stored in PDF user space so they survive zoom and rotation.
+  setHighlights(list) {
+    this.highlights = list
+    for (let n = 1; n <= this.total; n++) this.#drawHighlights(n)
+  }
+  #drawHighlights(n) {
+    const pv = this.viewer.getPageView?.(n - 1)
+    const wrap = pv?.div?.querySelector('.canvasWrapper')
+    pv?.div?.querySelector('.hl-layer')?.remove()
+    const mine = this.highlights.filter(x => x.page === n)
+    if (!wrap || !pv.viewport || !mine.length) return
+    const { width: W, height: H } = pv.viewport
+    const layer = document.createElement('div')
+    layer.className = 'hl-layer'
+    for (const hl of mine) for (const r of hl.rects) {
+      const [a, b] = pv.viewport.convertToViewportPoint(r[0], r[1])
+      const [c, d] = pv.viewport.convertToViewportPoint(r[2], r[3])
+      const el = document.createElement('div')
+      el.className = 'hl-rect ' + (hl.style === 'underline' ? 'ul' : 'hl')
+      el.dataset.id = hl.id
+      el.style.cssText = `--c:${hlColor(hl.color)};left:${Math.min(a, c) / W * 100}%;top:${Math.min(b, d) / H * 100}%;` +
+        `width:${Math.abs(c - a) / W * 100}%;height:${Math.abs(d - b) / H * 100}%`
+      layer.append(el)
+    }
+    wrap.append(layer)
+  }
+  /** Turn the current text selection into per-page highlight geometry. */
+  selectionToHighlights() {
+    const sel = getSelection()
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return []
+    const range = sel.getRangeAt(0)
+    if (!this.scroller.contains(range.commonAncestorContainer)) return []
+    const byPage = new Map()
+    const root = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentNode
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    const nodes = []
+    for (let n; (n = walker.nextNode());) if (range.intersectsNode(n)) nodes.push(n)
+    for (const node of nodes) {
+      const pageEl = node.parentElement?.closest('.textLayer')?.closest('.page')
+      if (!pageEl || !node.textContent.trim()) continue
+      const r = document.createRange()
+      r.selectNodeContents(node)
+      if (node === range.startContainer) r.setStart(node, range.startOffset)
+      if (node === range.endContainer) r.setEnd(node, range.endOffset)
+      const page = +pageEl.dataset.pageNumber
+      if (!byPage.has(page)) byPage.set(page, [])
+      for (const rect of r.getClientRects()) if (rect.width > 0.5 && rect.height > 0.5) byPage.get(page).push(rect)
+    }
+    const out = []
+    for (const [page, rects] of byPage) {
+      const pv = this.viewer.getPageView(page - 1)
+      const tl = pv.div.querySelector('.textLayer').getBoundingClientRect()
+      const sx = pv.viewport.width / tl.width, sy = pv.viewport.height / tl.height
+      const merged = mergeRects(rects).map(({ left, top, right, bottom }) => {
+        const [x1, y1] = pv.viewport.convertToPdfPoint((left - tl.left) * sx, (top - tl.top) * sy)
+        const [x2, y2] = pv.viewport.convertToPdfPoint((right - tl.left) * sx, (bottom - tl.top) * sy)
+        return [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)].map(v => Math.round(v * 100) / 100)
+      })
+      if (merged.length) out.push({ page, rects: merged })
+    }
+    return out
+  }
+  /** Bounding box (client coords) of the selection, if it is inside this document. */
+  selectionRect() {
+    const sel = getSelection()
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null
+    const range = sel.getRangeAt(0)
+    if (!this.scroller.contains(range.commonAncestorContainer)) return null
+    const rects = [...range.getClientRects()].filter(r => r.width > 1 && r.height > 1 && r.height < 200)
+    if (!rects.length) return null
+    return { top: Math.min(...rects.map(r => r.top)), bottom: Math.max(...rects.map(r => r.bottom)),
+      left: Math.min(...rects.map(r => r.left)), right: Math.max(...rects.map(r => r.right)) }
+  }
+  clearSelection() { getSelection()?.removeAllRanges() }
+  /** Which highlight (id) is under a client point, plus its bounding box. */
+  hitTest(x, y) {
+    for (const el of this.scroller.querySelectorAll('.hl-rect')) {
+      const r = el.getBoundingClientRect()
+      if (x >= r.left && x <= r.right && y >= r.top - 2 && y <= r.bottom + 2) {
+        const all = [...this.scroller.querySelectorAll(`.hl-rect[data-id="${el.dataset.id}"]`)].map(e => e.getBoundingClientRect())
+        return { id: el.dataset.id, rect: { top: Math.min(...all.map(r => r.top)), bottom: Math.max(...all.map(r => r.bottom)),
+          left: Math.min(...all.map(r => r.left)), right: Math.max(...all.map(r => r.right)) } }
+      }
+    }
+    return null
+  }
+  /** Scroll so that a highlight is in view. */
+  goToHighlight(hl) {
+    const r = hl.rects[0]
+    this.viewer.scrollPageIntoView({ pageNumber: hl.page, destArray: r ? [null, { name: 'XYZ' }, r[0] - 20, r[3] + 60, null] : null })
+  }
+
+  // ---- bookmarks
+  bookmarkTarget() {
+    return { page: this.page, label: 'Page ' + (this.viewer.currentPageLabel || this.page), fraction: this.total > 1 ? (this.page - 1) / (this.total - 1) : 0 }
+  }
+  isBookmarked(bm) { return bm.page === this.page }
+  goToBookmark(bm) { this.goToPage(bm.page) }
+
   getSelectionText() { return getSelection()?.toString() ?? '' }
   focus() { this.scroller.focus({ preventScroll: true }) }
   destroy() {
@@ -185,4 +290,28 @@ export class PdfDocView {
     this.task?.destroy()
     this.host.innerHTML = ''
   }
+}
+
+// Join the per-glyph-run rects of a selection into one rect per line fragment.
+function mergeRects(rects) {
+  const rs = [...rects].map(r => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }))
+    .sort((a, b) => (a.top + a.bottom) / 2 - (b.top + b.bottom) / 2 || a.left - b.left)
+  const lines = []
+  for (const r of rs) {
+    const h = r.bottom - r.top, cy = (r.top + r.bottom) / 2
+    const line = lines.find(l => Math.abs((l.top + l.bottom) / 2 - cy) < Math.min(h, l.bottom - l.top) * 0.5)
+    if (line) line.items.push(r), line.top = Math.min(line.top, r.top), line.bottom = Math.max(line.bottom, r.bottom)
+    else lines.push({ top: r.top, bottom: r.bottom, items: [r] })
+  }
+  const out = []
+  for (const l of lines) {
+    l.items.sort((a, b) => a.left - b.left)
+    const gap = (l.bottom - l.top) * 0.8
+    let cur = null
+    for (const r of l.items) {
+      if (cur && r.left <= cur.right + gap) { cur.right = Math.max(cur.right, r.right); cur.top = Math.min(cur.top, r.top); cur.bottom = Math.max(cur.bottom, r.bottom) }
+      else { cur = { ...r }; out.push(cur) }
+    }
+  }
+  return out
 }

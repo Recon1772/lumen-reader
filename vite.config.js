@@ -1,6 +1,9 @@
 import { defineConfig } from 'vite'
 import { cpSync, existsSync, mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { readFileSync } from 'node:fs'
+
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url)))
 
 // Copy the pdf.js CMaps + standard fonts (needed for CJK & non-embedded fonts)
 // into the build so the app works fully offline.
@@ -24,6 +27,7 @@ const pdfAssets = () => ({
 
 export default defineConfig({
   clearScreen: false,
+  define: { __APP_VERSION__: JSON.stringify(pkg.version) },
   plugins: [pdfAssets()],
   server: { port: 1420, strictPort: true },
   build: {

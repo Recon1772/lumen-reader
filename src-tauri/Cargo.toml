@@ -1,6 +1,6 @@
 [package]
 name = "lumen-reader"
-version = "1.0.0"
+version = "1.0.1"
 description = "Lumen Reader - a tiny, fast PDF / EPUB / MOBI reader"
 edition = "2021"
 

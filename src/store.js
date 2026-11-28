@@ -18,6 +18,8 @@ const DEFAULT_SETTINGS = {
   justify: true,
   animated: true,
   restoreTabs: true,
+  hlColor: 'yellow',        // last highlighter colour
+  hlStyle: 'highlight',     // highlight | underline (marker pen)
 }
 
 export const settings = { ...DEFAULT_SETTINGS, ...get('lumen.settings', {}) }
@@ -56,3 +58,22 @@ export const session = {
 }
 
 export const docKey = (name, size, path) => path ? 'p:' + path.toLowerCase() : `f:${name}:${size}`
+
+// Per-document bookmarks and highlights: { bookmarks: [...], highlights: [...] }
+export const marks = {
+  get: key => {
+    const m = get('lumen.marks.' + key, null) ?? {}
+    return { bookmarks: m.bookmarks ?? [], highlights: m.highlights ?? [] }
+  },
+  set: (key, v) => (v.bookmarks.length || v.highlights.length)
+    ? set('lumen.marks.' + key, v)
+    : safe(() => localStorage.removeItem('lumen.marks.' + key)),
+}
+
+export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
+
+// Highlighter / marker colours
+export const HL_COLORS = {
+  yellow: '#ffd43b', green: '#8ce99a', blue: '#74c0fc', pink: '#faa2c1', orange: '#ffa94d', purple: '#b197fc',
+}
+export const hlColor = name => HL_COLORS[name] ?? name ?? HL_COLORS.yellow

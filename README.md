@@ -9,6 +9,9 @@ A small, fast, modern document reader for Windows 11, in the spirit of SumatraPD
 - **Tabs.** Open many documents at once. Opening a second file from Explorer adds a tab to the running window instead of starting a new process.
 - **PDF** (pdf.js): continuous scroll, zoom with Ctrl + wheel or pinch, fit width or fit page, two-page view, rotation, outline, page thumbnails, find with highlighting, text selection, links, forms, password-protected files, and JPEG2000/JBIG2 scans. Optional dark pages.
 - **E-books** (foliate-js): paginated or scrolling layout, animated page turns, one or two columns, font, size, line spacing, margins, line width and justification, full-book search with results in the sidebar, table of contents, and embedded covers.
+- **Bookmarks:** bookmark any page with B or the toolbar button. Bookmarks are listed in the sidebar's **Marks** tab and are saved per document.
+- **Highlighter and marker pen** in six colours (yellow, green, blue, pink, orange, purple). Select text and pick a colour from the bar that pops up, or turn on the highlighter (H) to mark every selection straight away. Click a highlight to recolour it, switch between highlighter and marker (underline), copy it or delete it. Highlights survive zoom and rotation and are listed in the **Marks** tab.
+- **Dictionary lookup:** select or double-click a word and press D (or the book icon in the selection bar) to see its definitions, pronunciation and examples. It uses the Free Dictionary API, falls back to Wiktionary (which also covers non-English books), and needs an internet connection.
 - **Themes:** Auto (follows Windows), Light, Sepia and Dark, plus a choice of accent colour.
 - **Reading mode** (F11): full screen and distraction-free. The chrome appears when you move the mouse to the top or bottom edge.
 - **Home screen** with recent books, covers and reading progress. The app remembers your position in every file and can reopen the tabs from your last session.
@@ -32,7 +35,11 @@ A small, fast, modern document reader for Windows 11, in the spirit of SumatraPD
 | Ctrl+0 / Ctrl+1 / Ctrl+2 | Fit page / actual size / fit width |
 | Ctrl+6 | Two-page view |
 | Ctrl+R | Rotate |
-| F9 / Ctrl+B | Sidebar (contents, pages, search) |
+| F9 / Ctrl+B | Sidebar (contents, pages, marks, search) |
+| B | Bookmark the current page (again to remove) |
+| H | Highlight the selection, or turn the highlighter on / off |
+| D | Look up the selected word in the dictionary |
+| Del | Delete the highlight you clicked |
 | F11 / F5 | Reading mode |
 | Ctrl+D | Toggle dark mode |
 | Ctrl+, | Settings |

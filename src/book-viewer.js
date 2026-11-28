@@ -1,6 +1,8 @@
 // Reflowable / fixed-layout e-books (EPUB, MOBI, AZW3, FB2, CBZ) via foliate-js.
 import './vendor/foliate/view.js'
 import { Overlayer } from './vendor/foliate/overlayer.js'
+import * as CFI from './vendor/foliate/epubcfi.js'
+import { hlColor } from './store.js'
 
 const FONTS = {
   original: null,
@@ -56,10 +58,23 @@ export class BookDocView {
         }
       }, { passive: false })
       doc.addEventListener('click', () => this.#emit('click'))
+      doc.addEventListener('pointerdown', () => this.#emit('pointerdown'))
+      doc.addEventListener('pointerup', e => setTimeout(() => this.#emit('selectend', e), 0))
+      doc.addEventListener('dblclick', e => setTimeout(() => this.#emit('selectend', e), 0))
       doc.addEventListener('selectionchange', () => this.#emit('selection'))
     })
     this.view.addEventListener('draw-annotation', e => {
-      e.detail.draw(Overlayer.highlight, { color: 'var(--accent)' })
+      const { draw, annotation: a } = e.detail
+      if (a.style === 'underline') draw(Overlayer.underline, { color: hlColor(a.color), width: 3 })
+      else draw(Overlayer.highlight, { color: hlColor(a.color) })
+    })
+    // a section was (re)rendered: put its highlights back
+    this.view.addEventListener('create-overlay', e => {
+      for (const hl of this.#hls.values()) if (this.#indexOf(hl) === e.detail.index) this.view.addAnnotation(this.#ann(hl))
+    })
+    this.view.addEventListener('show-annotation', e => {
+      const hl = this.#hls.get(e.detail.value)
+      if (hl) this.#emit('annotation-click', { id: hl.id, rect: rangeRect(e.detail.range, this.host) })
     })
     this.view.addEventListener('external-link', e => {
       e.preventDefault()
@@ -133,6 +148,54 @@ export class BookDocView {
     r.setStyles?.(this.css())
   }
 
+  // ---- highlights (foliate annotations keyed by CFI)
+  #hls = new Map()
+  #ann = hl => ({ value: hl.cfi, color: hl.color, style: hl.style })
+  #indexOf(hl) {
+    try { return hl._index ??= this.view.resolveNavigation(hl.cfi)?.index } catch { return -1 }
+  }
+  setHighlights(list) {
+    const next = new Map(list.map(hl => [hl.cfi, hl]))
+    for (const cfi of this.#hls.keys()) if (!next.has(cfi)) this.view.deleteAnnotation({ value: cfi })
+    for (const [cfi, hl] of next) {
+      const old = this.#hls.get(cfi)
+      if (!old || old.color !== hl.color || old.style !== hl.style) this.view.addAnnotation(this.#ann(hl)).catch?.(() => {})
+    }
+    this.#hls = new Map([...next].map(([k, v]) => [k, { ...v }]))
+  }
+  #selection() {
+    for (const { doc, index } of this.view.renderer?.getContents?.() ?? []) {
+      const sel = doc.getSelection()
+      if (sel && !sel.isCollapsed && sel.rangeCount) return { sel, range: sel.getRangeAt(0), index, doc }
+    }
+    return null
+  }
+  /** The selected text as highlight data (cfi, text) */
+  selectionToHighlight() {
+    const s = this.#selection()
+    if (!s) return null
+    const text = s.sel.toString().trim()
+    if (!text) return null
+    return { cfi: this.view.getCFI(s.index, s.range), text }
+  }
+  selectionRect() { const s = this.#selection(); return s ? rangeRect(s.range, this.host) : null }
+  clearSelection() { for (const { doc } of this.view.renderer?.getContents?.() ?? []) doc.getSelection()?.removeAllRanges() }
+  goToHighlight(hl) { return this.view.goTo(hl.cfi) }
+  compare(a, b) { try { return CFI.compare(a.cfi, b.cfi) } catch { return 0 } }
+
+  // ---- bookmarks
+  bookmarkTarget() {
+    const loc = this.location
+    if (!loc?.cfi) return null
+    return { cfi: CFI.collapse(loc.cfi), label: loc.tocItem?.label?.trim() || 'Bookmark', fraction: loc.fraction ?? 0 }
+  }
+  isBookmarked(bm) {
+    const cfi = this.location?.cfi
+    if (!cfi || !bm.cfi) return false
+    try { return CFI.compare(bm.cfi, CFI.collapse(cfi)) >= 0 && CFI.compare(bm.cfi, CFI.collapse(cfi, true)) <= 0 } catch { return false }
+  }
+  goToBookmark(bm) { return this.view.goTo(bm.cfi) }
+
   savedPosition() { return this.location?.cfi ? { cfi: this.location.cfi } : null }
 
   next() { return this.view.goRight() }
@@ -195,4 +258,18 @@ export class BookDocView {
     else this.host.focus?.()
   }
   destroy() { this.view.close?.(); this.view.remove(); this.host.innerHTML = '' }
+}
+
+// Client-space bounding box of a range inside a book iframe
+function rangeRect(range, hostEl) {
+  const frame = range.startContainer.ownerDocument?.defaultView?.frameElement
+  const off = frame?.getBoundingClientRect() ?? { left: 0, top: 0 }
+  const host = hostEl?.getBoundingClientRect()
+  let rects = [...range.getClientRects()].filter(r => r.width > 1 && r.height > 1)
+    .map(r => ({ left: r.left + off.left, right: r.right + off.left, top: r.top + off.top, bottom: r.bottom + off.top }))
+  // paginated books are laid out in columns; keep the part that is on screen
+  if (host) rects = rects.filter(r => r.right > host.left && r.left < host.right)
+  if (!rects.length) return null
+  return { top: Math.min(...rects.map(r => r.top)), bottom: Math.max(...rects.map(r => r.bottom)),
+    left: Math.min(...rects.map(r => r.left)), right: Math.max(...rects.map(r => r.right)) }
 }
