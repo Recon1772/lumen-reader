@@ -31,6 +31,7 @@ Repo: https://github.com/Recon1772/lumen-reader · Released: v1.0.0 (NSIS .exe 3
 - Popover and find-bar inputs keep focus after they close. Blur them and refocus the viewer, otherwise shortcuts stop working.
 
 ## Build / release
+- **Release policy (owner's standing instruction):** every update is released. Bump the version in `package.json`, `package-lock.json` (2 places), `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `src-tauri/Cargo.lock`, push to `main`, then dispatch the workflow with `release_tag` = `v<version>`: `gh api -X POST repos/Recon1772/lumen-reader/actions/workflows/build-windows.yml/dispatches -f ref=main -f 'inputs[release_tag]=v<version>'`. Wait for the run and confirm the release has the .exe and .msi.
 - Dev in browser: `npm run dev` (port 1420). Desktop: `npm run app:dev` / `npm run app:build` on Windows.
 - CI: `.github/workflows/build-windows.yml` builds .exe and .msi on windows-latest. It runs on a `v*` tag push, or by manual dispatch with an optional `release_tag` input that creates the tag and the GitHub Release.
 - Cloud sessions: the agent proxy blocks git tag pushes and the REST tag/ref API, so release via manual dispatch with `release_tag`. `gh` GraphQL commands (such as `gh release view`) are blocked; use `gh api repos/...`. CI artifacts can't be downloaded (blob host blocked).
