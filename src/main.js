@@ -112,7 +112,11 @@ async function openOne(src) {
     if (isPdf) {
       const { PdfDocView } = await import('./pdf-viewer.js')
       viewer = new PdfDocView(tab.host, settings)
-      viewer.on('password', ({ msg, update, cancel }) => askPassword(msg).then(p => p == null ? cancel() : update(p)))
+      viewer.on('password', ({ msg, update, cancel }) => askPassword(msg).then(p => {
+        if (p != null) return update(p)
+        tab.cancelled = true
+        cancel()
+      }))
     } else {
       const { BookDocView } = await import('./book-viewer.js')
       viewer = new BookDocView(tab.host, settings, themeColors)
@@ -136,8 +140,10 @@ async function openOne(src) {
     saveSession()
     return tab
   } catch (e) {
-    console.error(e)
-    toast(`Couldn't open “${name}”: ${e?.message ?? e}`, 'error')
+    if (!tab.cancelled && tabs.includes(tab)) {
+      console.error(e)
+      toast(`Couldn't open “${name}”: ${e?.message ?? e}`, 'error')
+    }
     closeTab(tab)
   }
 }
@@ -156,7 +162,10 @@ function wireViewer(tab) {
   })
   v.on('zoom', () => tab === active && updateZoomLabel())
   v.on('find', c => tab === active && v.type === 'pdf' && setFindCount(c))
-  v.on('ctrlwheel', dy => changeFont(dy < 0 ? 1 : -1))
+  v.on('ctrlwheel', ({ deltaY }) => {
+    if (v.isFixed) v.zoomBy(Math.abs(deltaY) < 50 ? Math.exp(-deltaY * 0.01) : Math.exp(-Math.sign(deltaY) * 0.18))
+    else pinchFont(deltaY)
+  })
   v.on('external-link', openExternal)
   // selection toolbar / highlighter
   v.on('selectend', e => onSelectEnd(tab, e))
@@ -196,7 +205,8 @@ function activate(tab) {
 function closeTab(tab) {
   const i = tabs.indexOf(tab)
   if (i < 0) return
-  const pos = tab.viewer?.savedPosition?.()
+  // a document that never finished loading has no position worth keeping
+  const pos = !tab.loading && tab.viewer?.savedPosition?.()
   if (pos && tab.key) positions.set(tab.key, pos)
   tabs.splice(i, 1)
   tab.el.classList.add('leaving')
@@ -284,11 +294,11 @@ const act = {
   prev: () => active?.viewer?.prev(),
   first: () => active?.viewer?.first(),
   last: () => active?.viewer?.last(),
-  zoomIn: () => active?.viewer?.type === 'pdf' ? active.viewer.zoomIn() : changeFont(1),
-  zoomOut: () => active?.viewer?.type === 'pdf' ? active.viewer.zoomOut() : changeFont(-1),
+  zoomIn: () => zoomStep(1.15),
+  zoomOut: () => zoomStep(1 / 1.15),
   fitWidth: () => active?.viewer?.type === 'pdf' && active.viewer.setZoom('page-width'),
-  fitPage: () => active?.viewer?.type === 'pdf' && active.viewer.setZoom('page-fit'),
-  actualSize: () => active?.viewer?.type === 'pdf' && active.viewer.setZoom('1'),
+  fitPage: () => active?.viewer?.type === 'pdf' ? active.viewer.setZoom('page-fit') : active?.viewer?.resetZoom?.(),
+  actualSize: () => active?.viewer?.type === 'pdf' ? active.viewer.setZoom('1') : active?.viewer?.resetZoom?.(),
   rotate: (d = 90) => active?.viewer?.type === 'pdf' && active.viewer.rotate(d),
   spread: () => {
     settings.pdfSpread = settings.pdfSpread ? 0 : 1
@@ -331,6 +341,9 @@ bind('btn-font-inc', () => changeFont(1)); bind('btn-font-dec', () => changeFont
 bind('win-min', windowApi.minimize); bind('win-max', windowApi.toggleMaximize); bind('win-close', windowApi.close)
 $('#zone-left').addEventListener('click', act.prev)
 $('#zone-right').addEventListener('click', act.next)
+// the click zones sit above the book's edges; wheel and swipe there should still turn pages
+for (const z of ['#zone-left', '#zone-right'])
+  $(z).addEventListener('wheel', e => active?.viewer?.handleWheel?.(e), { passive: false })
 $('.titlebar').addEventListener('dblclick', e => { if (e.target.hasAttribute('data-tauri-drag-region')) windowApi.toggleMaximize() })
 windowApi.onResized(async () => document.documentElement.classList.toggle('maximized', await windowApi.isMaximized()))
 
@@ -343,12 +356,42 @@ $('#zoom-label').addEventListener('click', e => {
   togglePopover(pop, e.currentTarget)
 })
 
-function changeFont(d) {
-  settings.fontSize = Math.max(10, Math.min(40, settings.fontSize + d))
-  saveSettings()
+function zoomStep(f) {
+  const v = active?.viewer
+  if (!v || active.loading) return
+  if (v.type === 'pdf') v.zoomBy(f)
+  else if (v.isFixed) v.zoomBy(f)
+  else changeFont(f > 1 ? 1 : -1)
+}
+
+// Re-laying out a book is expensive, so live changes (pinch, sliders) are applied at most
+// every 150 ms, with a final pass once they stop
+let applyT = 0, applyPending = false
+function applyBooksSoon() {
+  if (applyT) { applyPending = true; return }
   for (const t of tabs) if (t.viewer?.type === 'book') t.viewer.applySettings()
+  applyT = setTimeout(() => { applyT = 0; if (applyPending) { applyPending = false; applyBooksSoon() } }, 150)
+}
+const saveSettingsSoon = debounce(saveSettings, 400)
+function setFontSize(n) {
+  n = Math.max(10, Math.min(40, Math.round(n)))
+  if (n === settings.fontSize) return
+  settings.fontSize = n
+  saveSettingsSoon()
+  applyBooksSoon()
   renderSettings()
-  toast(`Text size ${settings.fontSize}px`, 'mini')
+  toast(`Text size ${n}px`, 'mini')
+}
+function changeFont(d) { setFontSize(settings.fontSize + d) }
+// touchpad pinch: text size follows the fingers; a mouse-wheel notch is one step
+const pinchState = { base: 0, total: 0, last: 0 }
+function pinchFont(deltaY) {
+  const now = performance.now()
+  if (Math.abs(deltaY) >= 50) { pinchState.last = 0; return changeFont(deltaY < 0 ? 1 : -1) }
+  if (now - pinchState.last > 250) { pinchState.base = settings.fontSize; pinchState.total = 0 }
+  pinchState.last = now
+  pinchState.total += deltaY
+  setFontSize(pinchState.base * Math.exp(-pinchState.total * 0.01))
 }
 
 // ---------------------------------------------------------------- reading mode
@@ -1000,7 +1043,7 @@ function renderSettings() {
     input.addEventListener('input', () => {
       settings[key] = +input.value; out.textContent = fmt(settings[key])
       input.style.setProperty('--p', ((settings[key] - min) / (max - min) * 100) + '%')
-      applyBooks()
+      applyBooksSoon()
     })
     input.addEventListener('change', saveSettings)
     return h('div', { class: 'slider' }, input, out)
@@ -1089,10 +1132,15 @@ function renderHome() {
 // ---------------------------------------------------------------- dialogs & toasts
 function toast(msg, kind = '') {
   const box = $('#toasts')
-  if (kind === 'mini') box.querySelector('.toast.mini')?.remove()
+  if (kind === 'mini') {
+    // reuse the visible mini toast (e.g. while pinching) instead of stacking new ones
+    const cur = box.querySelector('.toast.mini:not(.out)')
+    if (cur) { cur.textContent = msg; clearTimeout(cur._t); cur._t = setTimeout(() => dismiss(cur), 1100); return }
+  }
   const t = h('div', { class: 'toast ' + kind }, msg)
   box.append(t)
-  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300) }, kind === 'mini' ? 1100 : 4200)
+  t._t = setTimeout(() => dismiss(t), kind === 'mini' ? 1100 : 4200)
+  function dismiss(el) { el.classList.add('out'); setTimeout(() => el.remove(), 300) }
 }
 function askPassword(msg) {
   return new Promise(resolve => {
@@ -1194,9 +1242,10 @@ function onKey(e) {
   }
   if (!pdf) {
     switch (k) {
-      case 'ArrowDown': case 'PageDown': case 'j': return run(act.next)
-      case 'ArrowUp': case 'PageUp': case 'k': return run(act.prev)
-      case ' ': return run(e.shiftKey ? act.prev : act.next)
+      // reading order, so right-to-left books move forward too
+      case 'ArrowDown': case 'PageDown': case 'j': return run(() => v.forwardPage())
+      case 'ArrowUp': case 'PageUp': case 'k': return run(() => v.backPage())
+      case ' ': return run(() => e.shiftKey ? v.backPage() : v.forwardPage())
     }
   } else if (k === 'j' || k === 'k') {
     return run(() => v.scroller.scrollBy({ top: k === 'j' ? 60 : -60 }))
@@ -1252,6 +1301,9 @@ addEventListener('resize', debounce(moveInk, 100))
     openOne({ file: new File([await res.blob()], basename(new URL(url, location.href).pathname)) })
   }
 })()
+
+// Keep going after unexpected async failures (e.g. a broken section in a book), but log them
+addEventListener('unhandledrejection', e => console.error('Unhandled:', e.reason))
 
 // Expose for debugging / automation
 globalThis.lumen = { tabs, act, openSources, get active() { return active } }

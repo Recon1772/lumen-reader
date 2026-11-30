@@ -54,20 +54,72 @@ export class PdfDocView {
     this.eventBus.on('updatefindmatchescount', e => this.#emit('find', e.matchesCount))
     this.eventBus.on('updatefindcontrolstate', e => this.#emit('find', { ...e.matchesCount, state: e.state }))
 
-    // keep "fit" zoom modes fitted when the window / sidebar resizes
-    this.resizeObs = new ResizeObserver(() => {
-      const v = this.viewer.currentScaleValue
-      if (this.pdf && ['auto', 'page-width', 'page-fit'].includes(v)) this.viewer.currentScaleValue = v
+    // keep "fit" zoom modes fitted when the window / sidebar resizes. Re-fitting re-renders
+    // every visible page, so wait until the size has settled instead of doing it every frame.
+    let lastSize = ''
+    this.resizeObs = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect
+      const size = `${Math.round(width)}x${Math.round(height)}`
+      if (size === lastSize) return
+      lastSize = size
+      clearTimeout(this.refitT)
+      this.refitT = setTimeout(() => {
+        const v = this.viewer.currentScaleValue
+        if (this.pdf && ['auto', 'page-width', 'page-fit'].includes(v)) this.viewer.currentScaleValue = v
+      }, 120)
     })
     this.resizeObs.observe(this.scroller)
 
-    // Ctrl + wheel / pinch zoom anchored at the cursor
+    // Touchpad: pinch (sent as Ctrl + wheel) zooms at the cursor, a horizontal two-finger
+    // swipe turns the page when there is nothing to scroll sideways.
     this.scroller.addEventListener('wheel', e => {
-      if (!e.ctrlKey) return
-      e.preventDefault()
-      const factor = Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0025))
-      this.zoomBy(factor, [e.clientX, e.clientY])
+      if (e.ctrlKey) {
+        e.preventDefault()
+        // pinch deltas are small and fractional; mouse-wheel notches are around 100
+        const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 600 : 1
+        const dy = e.deltaY * unit
+        const factor = Math.abs(dy) < 50 ? Math.exp(-dy * 0.01) : Math.exp(-Math.sign(dy) * 0.18)
+        this.zoomBy(factor, [e.clientX, e.clientY])
+      } else this.#swipe(e)
     }, { passive: false })
+
+    // Touchscreen: two-finger pinch
+    let pinch = null
+    const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY)
+    const mid = t => [(t[0].clientX + t[1].clientX) / 2, (t[0].clientY + t[1].clientY) / 2]
+    this.scroller.addEventListener('touchstart', e => {
+      if (e.touches.length === 2) { pinch = { d: dist(e.touches) }; e.preventDefault() }
+    }, { passive: false })
+    this.scroller.addEventListener('touchmove', e => {
+      if (!pinch || e.touches.length !== 2) return
+      e.preventDefault()
+      const d = dist(e.touches)
+      if (pinch.d > 0) this.zoomBy(d / pinch.d, mid(e.touches))
+      pinch.d = d
+    }, { passive: false })
+    const endPinch = e => { if (e.touches.length < 2) pinch = null }
+    this.scroller.addEventListener('touchend', endPinch)
+    this.scroller.addEventListener('touchcancel', endPinch)
+  }
+
+  // one page per swipe; inertia events after the turn are ignored until the gesture ends
+  #sw = { acc: 0, locked: false, last: 0 }
+  #swipe(e) {
+    const s = this.scroller, w = this.#sw
+    const now = performance.now()
+    if (now - w.last > 200) { w.acc = 0; w.locked = false }
+    w.last = now
+    const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 600 : 1
+    const dx = e.deltaX * unit, dy = e.deltaY * unit
+    if (Math.abs(dx) <= Math.abs(dy) * 1.2) return          // mostly vertical: normal scrolling
+    if (s.scrollWidth > s.clientWidth + 2) return           // zoomed in: the swipe pans the page
+    e.preventDefault()
+    if (w.locked) return
+    w.acc += dx
+    if (Math.abs(w.acc) >= 60) {
+      w.locked = true
+      w.acc > 0 ? this.next() : this.prev()
+    }
   }
   on(name, fn) { (this.#listeners[name] ??= []).push(fn) }
   #emit(name, detail) { for (const fn of this.#listeners[name] ?? []) fn(detail) }
@@ -132,15 +184,27 @@ export class PdfDocView {
   // ---- zoom
   get scale() { return this.viewer.currentScale }
   setZoom(v) { this.viewer.currentScaleValue = String(v) }
-  #wheelAcc = 1
+  // Pinch and wheel steps arrive many times per frame. Collect them and apply at most one
+  // zoom per animation frame; pdf.js keeps the old canvases (CSS-scaled) until drawingDelay
+  // has passed without further zooming, so pages are only re-rendered once the gesture stops.
+  #zoomAcc = 1
+  #zoomOrigin = null
+  #zoomRaf = 0
   zoomBy(factor, origin) {
-    // accumulate tiny wheel/pinch steps (pdf.js rounds scale to 0.01)
-    this.#wheelAcc *= factor
-    if (Math.abs(Math.log(this.#wheelAcc)) < 0.02) return
-    const cur = this.viewer.currentScale
-    const target = Math.max(0.1, Math.min(10, cur * this.#wheelAcc))
-    this.#wheelAcc = 1
-    this.viewer.updateScale({ scaleFactor: target / cur, origin, drawingDelay: 200 })
+    if (!this.pdf || !(factor > 0)) return
+    this.#zoomAcc *= factor
+    this.#zoomOrigin = origin ?? null
+    this.#zoomRaf ||= requestAnimationFrame(() => {
+      this.#zoomRaf = 0
+      const cur = this.viewer.currentScale
+      const target = Math.max(0.1, Math.min(10, cur * this.#zoomAcc))
+      if (Math.abs(target - cur) < 0.01) {                // below pdf.js' 0.01 rounding
+        if (target === cur) this.#zoomAcc = 1               // clamped at the limit
+        return
+      }
+      this.#zoomAcc = 1
+      this.viewer.updateScale({ scaleFactor: target / cur, origin: this.#zoomOrigin ?? undefined, drawingDelay: 250 })
+    })
   }
   zoomIn() { this.zoomBy(1.15) }
   zoomOut() { this.zoomBy(1 / 1.15) }
@@ -284,7 +348,11 @@ export class PdfDocView {
   getSelectionText() { return getSelection()?.toString() ?? '' }
   focus() { this.scroller.focus({ preventScroll: true }) }
   destroy() {
+    if (this.destroyed) return
+    this.destroyed = true
     this.resizeObs.disconnect()
+    clearTimeout(this.refitT)
+    cancelAnimationFrame(this.#zoomRaf)
     this.viewer?.cleanup?.()
     this.pdf?.destroy()
     this.task?.destroy()

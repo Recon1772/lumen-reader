@@ -46,17 +46,7 @@ export class BookDocView {
         host.dispatchEvent(ev)
         if (ev.defaultPrevented) e.preventDefault()
       })
-      doc.addEventListener('wheel', e => {
-        if (e.ctrlKey) { e.preventDefault(); this.#emit('ctrlwheel', e.deltaY) }
-        else if (this.settings.flow === 'paginated' && Math.abs(e.deltaY) > 20) {
-          clearTimeout(this.wheelT)
-          if (!this.wheelLock) {
-            this.wheelLock = true
-            e.deltaY > 0 ? this.next() : this.prev()
-          }
-          this.wheelT = setTimeout(() => this.wheelLock = false, 250)
-        }
-      }, { passive: false })
+      doc.addEventListener('wheel', e => this.#onWheel(e), { passive: false })
       doc.addEventListener('click', () => this.#emit('click'))
       doc.addEventListener('pointerdown', () => this.#emit('pointerdown'))
       doc.addEventListener('pointerup', e => setTimeout(() => this.#emit('selectend', e), 0))
@@ -80,9 +70,93 @@ export class BookDocView {
       e.preventDefault()
       this.#emit('external-link', e.detail.a?.href || e.detail.href_)
     })
-    host.addEventListener('wheel', e => {
-      if (e.ctrlKey) { e.preventDefault(); this.#emit('ctrlwheel', e.deltaY) }
-    }, { passive: false })
+    // wheel events over the margins (outside the book iframe)
+    host.addEventListener('wheel', e => this.#onWheel(e), { passive: false })
+  }
+
+  // Mouse wheel and touchpad: one page per wheel notch or per swipe. A touchpad swipe keeps
+  // sending (inertia) events after the turn; those are ignored until the gesture has ended.
+  #wh = { acc: 0, locked: false, last: 0 }
+  #onWheel(e) {
+    if (e.ctrlKey) {
+      e.preventDefault()
+      const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 600 : 1
+      this.#emit('ctrlwheel', { deltaY: e.deltaY * unit, x: e.clientX, y: e.clientY })
+      return
+    }
+    if (e.defaultPrevented) return
+    const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 600 : 1
+    const dx = e.deltaX * unit, dy = e.deltaY * unit
+    const horiz = Math.abs(dx) > Math.abs(dy) * 1.2
+    const paged = this.isFixed || this.settings.flow === 'paginated'
+    if (!horiz && !paged) return                       // scrolled layout: native scrolling
+    if (this.isFixed && this.#fxlZoomed) return        // zoomed comic page: let it pan
+    e.preventDefault()
+    const w = this.#wh, now = performance.now()
+    const gap = now - w.last
+    w.last = now
+    const d = horiz ? dx : dy
+    // a separate mouse-wheel notch starts a new gesture; so does a pause in touchpad events
+    const notch = gap > 60 && Math.abs(d) >= 50 && Number.isInteger(d)
+    if (gap > 200 || notch) { w.acc = 0; w.locked = false }
+    if (w.locked || !d) return
+    w.acc += d
+    if (!notch && Math.abs(w.acc) < 60) return
+    w.locked = true
+    if (horiz) w.acc > 0 ? this.next() : this.prev()
+    else w.acc > 0 ? this.forwardPage() : this.backPage()
+  }
+  handleWheel(e) { this.#onWheel(e) }
+
+  // The paginator ignores turns while one is animating. Keep the latest request and run it
+  // when the current turn ends, so fast wheel notches and held arrow keys are not lost.
+  // At most two turns wait, so holding a key down cannot run far ahead.
+  #turning = null
+  #queue = []
+  #turn(fn) {
+    if (this.#turning) {
+      if (this.#queue.length < 2) this.#queue.push(fn)
+      return this.#turning
+    }
+    this.#turning = Promise.resolve().then(fn).catch(e => console.warn(e)).finally(() => {
+      this.#turning = null
+      const q = this.#queue.shift()
+      if (q && !this.destroyed) this.#turn(q)
+    })
+    return this.#turning
+  }
+
+  // ---- zoom for fixed-layout books and comics (reflowable books change text size instead)
+  #fxlZoomed = false
+  #fxlFit = 1
+  #fxlAcc = 1
+  #fxlRaf = 0
+  #fxlScale() {
+    for (const { doc } of this.view.renderer?.getContents?.() ?? []) {
+      const fr = doc?.defaultView?.frameElement
+      if (fr?.offsetWidth > 0) return fr.getBoundingClientRect().width / fr.offsetWidth
+    }
+    return null
+  }
+  zoomBy(factor) {
+    if (!this.isFixed || !(factor > 0)) return
+    this.#fxlAcc *= factor
+    this.#fxlRaf ||= requestAnimationFrame(() => {
+      this.#fxlRaf = 0
+      const cur = this.#fxlScale()
+      if (!cur) return
+      if (!this.#fxlZoomed) this.#fxlFit = cur
+      const target = Math.min(this.#fxlFit * 6, cur * this.#fxlAcc)
+      this.#fxlAcc = 1
+      if (target <= this.#fxlFit * 1.01) return this.resetZoom()
+      this.#fxlZoomed = true
+      this.view.renderer.setAttribute('zoom', target.toFixed(4))
+    })
+  }
+  resetZoom() {
+    if (!this.isFixed) return
+    this.#fxlZoomed = false
+    this.view.renderer?.setAttribute('zoom', 'fit-page')
   }
   on(name, fn) { (this.#listeners[name] ??= []).push(fn) }
   #emit(name, detail) { for (const fn of this.#listeners[name] ?? []) fn(detail) }
@@ -113,7 +187,7 @@ export class BookDocView {
     const font = FONTS[s.fontFamily]
     return `
       @namespace epub "http://www.idpf.org/2007/ops";
-      html { color-scheme: ${t.dark ? 'dark' : 'light'}; color: ${t.fg}; background: ${t.bg} !important; }
+      html { color-scheme: ${t.dark ? 'dark' : 'light'}; color: ${t.fg}; background: ${t.bg} !important; touch-action: pan-x pan-y; }
       html, body { font-size: ${s.fontSize}px !important; }
       body * { color: inherit; }
       ${font ? `body, p, li, blockquote, dd, div, span, a { font-family: ${font} !important; }` : ''}
@@ -198,8 +272,12 @@ export class BookDocView {
 
   savedPosition() { return this.location?.cfi ? { cfi: this.location.cfi } : null }
 
-  next() { return this.view.goRight() }
-  prev() { return this.view.goLeft() }
+  // next/prev are spatial (right/left, so right-to-left books follow the arrow keys);
+  // forwardPage/backPage follow reading order (wheel down, Space, PageDown)
+  next() { return this.#turn(() => this.view.goRight()) }
+  prev() { return this.#turn(() => this.view.goLeft()) }
+  forwardPage() { return this.#turn(() => this.view.next()) }
+  backPage() { return this.#turn(() => this.view.prev()) }
   nextSection() { return this.view.renderer.nextSection?.() }
   prevSection() { return this.view.renderer.prevSection?.() }
   first() { return this.view.goTo(0) }
@@ -207,7 +285,7 @@ export class BookDocView {
   goToFraction(f) { return this.view.goToFraction(f) }
   goToTocItem(item) { return this.view.goTo(item.href) }
   goTo(target) { return this.view.goTo(target) }
-  scrollBy(d) { d > 0 ? this.next() : this.prev() }
+  scrollBy(d) { d > 0 ? this.forwardPage() : this.backPage() }
   back() { this.view.history.back() }
   forward() { this.view.history.forward() }
   getSectionFractions() { return this.view.getSectionFractions() }
@@ -257,7 +335,14 @@ export class BookDocView {
     if (doc) doc.defaultView.focus()
     else this.host.focus?.()
   }
-  destroy() { this.view.close?.(); this.view.remove(); this.host.innerHTML = '' }
+  destroy() {
+    if (this.destroyed) return
+    this.destroyed = true
+    cancelAnimationFrame(this.#fxlRaf)
+    this.view.close?.()
+    this.view.remove()
+    this.host.innerHTML = ''
+  }
 }
 
 // Client-space bounding box of a range inside a book iframe
