@@ -47,9 +47,11 @@ export class PdfDocView {
     })
     // user highlights live in a layer inside each page's canvas wrapper (below the text layer)
     this.highlights = []
-    const redraw = e => this.#drawHighlights(e.pageNumber)
+    this.notes = []
+    const redraw = e => { this.#drawHighlights(e.pageNumber); this.#drawNotes(e.pageNumber) }
     this.eventBus.on('pagerender', redraw)
     this.eventBus.on('pagerendered', redraw)
+    this.eventBus.on('annotationlayerrendered', e => this.#drawNotes(e.pageNumber))
     this.eventBus.on('scalechanging', e => this.#emit('zoom', { scale: e.scale, preset: e.presetValue }))
     this.eventBus.on('updatefindmatchescount', e => this.#emit('find', e.matchesCount))
     this.eventBus.on('updatefindcontrolstate', e => this.#emit('find', { ...e.matchesCount, state: e.state }))
@@ -231,9 +233,10 @@ export class PdfDocView {
   // ---- thumbnails (rendered lazily by the sidebar)
   async renderThumb(pageNumber, width = 140) {
     const page = await this.pdf.getPage(pageNumber)
-    const vp0 = page.getViewport({ scale: 1, rotation: this.viewer.pagesRotation })
+    const rotation = (page.rotate + this.viewer.pagesRotation) % 360
+    const vp0 = page.getViewport({ scale: 1, rotation })
     const scale = (width * devicePixelRatio) / vp0.width
-    const vp = page.getViewport({ scale, rotation: this.viewer.pagesRotation })
+    const vp = page.getViewport({ scale, rotation })
     const canvas = document.createElement('canvas')
     canvas.width = vp.width | 0; canvas.height = vp.height | 0
     await page.render({ canvas, viewport: vp }).promise
@@ -270,8 +273,92 @@ export class PdfDocView {
         `width:${Math.abs(c - a) / W * 100}%;height:${Math.abs(d - b) / H * 100}%`
       layer.append(el)
     }
+    // a small badge on highlights that carry a comment
+    for (const hl of mine) {
+      const r = hl.note && hl.rects.at(-1)
+      if (!r) continue
+      const [x, y] = pv.viewport.convertToViewportPoint(Math.max(r[0], r[2]), Math.max(r[1], r[3]))
+      const b = document.createElement('div')
+      b.className = 'hl-badge'
+      b.style.cssText = `--c:${hlColor(hl.color)};left:${x / W * 100}%;top:${y / H * 100}%`
+      layer.append(b)
+    }
     wrap.append(layer)
   }
+  // ---- sticky notes: an icon at a point in PDF user space, above the text layer
+  setNotes(list) {
+    this.notes = list
+    for (let n = 1; n <= this.total; n++) this.#drawNotes(n)
+  }
+  #drawNotes(n) {
+    const pv = this.viewer.getPageView?.(n - 1)
+    if (!pv?.div) return
+    pv.div.querySelector('.note-layer')?.remove()
+    const mine = this.notes.filter(x => x.page === n)
+    if (!pv.viewport || !mine.length) return
+    const { width: W, height: H } = pv.viewport
+    const layer = document.createElement('div')
+    layer.className = 'note-layer'
+    for (const note of mine) {
+      const [x, y] = pv.viewport.convertToViewportPoint(note.x, note.y)
+      const el = document.createElement('button')
+      el.className = 'note-pin'
+      el.dataset.id = note.id
+      el.title = note.text || 'Empty note'
+      el.style.cssText = `--c:${hlColor(note.color)};left:${x / W * 100}%;top:${y / H * 100}%`
+      el.addEventListener('pointerdown', e => e.stopPropagation())
+      el.addEventListener('click', e => {
+        e.stopPropagation()
+        this.#emit('note-click', { id: note.id, rect: el.getBoundingClientRect() })
+      })
+      layer.append(el)
+    }
+    pv.div.append(layer)
+  }
+  /** The page and PDF user-space point under a client point, or null. */
+  pointToPdf(clientX, clientY) {
+    for (const el of document.elementsFromPoint(clientX, clientY)) {
+      const pageEl = el.closest?.('.pdfViewer .page')
+      if (!pageEl || !this.scroller.contains(pageEl)) continue
+      const page = +pageEl.dataset.pageNumber
+      const pv = this.viewer.getPageView(page - 1)
+      const box = pageEl.querySelector('.canvasWrapper')?.getBoundingClientRect() ?? pageEl.getBoundingClientRect()
+      if (!pv?.viewport || !box.width) return null
+      const sx = pv.viewport.width / box.width, sy = pv.viewport.height / box.height
+      const [x, y] = pv.viewport.convertToPdfPoint((clientX - box.left) * sx, (clientY - box.top) * sy)
+      return { page, x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 }
+    }
+    return null
+  }
+  goToNote(note) {
+    this.viewer.scrollPageIntoView({ pageNumber: note.page, destArray: [null, { name: 'XYZ' }, note.x - 40, note.y + 80, null] })
+  }
+
+  // ---- export
+  /** A copy of the original file bytes. */
+  getData() { return this.pdf.getData() }
+  /** Render a page to a canvas at `scale` (1 = 72 dpi), optionally with the user's marks. */
+  async renderPage(n, scale, { marks = true, background = '#ffffff' } = {}) {
+    const page = await this.pdf.getPage(n)
+    const rotation = (page.rotate + this.viewer.pagesRotation) % 360
+    const vp = page.getViewport({ scale, rotation })
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height)
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = background
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    await page.render({ canvas, canvasContext: ctx, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.ENABLE_FORMS }).promise
+    if (marks) drawMarks(ctx, vp, this.highlights.filter(x => x.page === n), this.notes.filter(x => x.page === n), scale)
+    page.cleanup()
+    return canvas
+  }
+  /** Size of a page in PDF points, as displayed (with rotation). */
+  async pageSize(n) {
+    const page = await this.pdf.getPage(n)
+    const vp = page.getViewport({ scale: 1, rotation: (page.rotate + this.viewer.pagesRotation) % 360 })
+    return { width: vp.width, height: vp.height }
+  }
+
   /** Turn the current text selection into per-page highlight geometry. */
   selectionToHighlights() {
     const sel = getSelection()
@@ -358,6 +445,46 @@ export class PdfDocView {
     this.task?.destroy()
     this.host.innerHTML = ''
   }
+}
+
+// Paint highlights and note icons onto an exported page image
+function drawMarks(ctx, vp, hls, notes, scale) {
+  const box = r => {
+    const [a, b] = vp.convertToViewportPoint(r[0], r[1])
+    const [c, d] = vp.convertToViewportPoint(r[2], r[3])
+    return { x: Math.min(a, c), y: Math.min(b, d), w: Math.abs(c - a), h: Math.abs(d - b) }
+  }
+  ctx.save()
+  for (const hl of hls) for (const r of hl.rects) {
+    const { x, y, w, h } = box(r)
+    ctx.fillStyle = hlColor(hl.color)
+    if (hl.style === 'underline') {
+      ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1
+      ctx.fillRect(x, y + h - Math.max(1.5, h * 0.1), w, Math.max(1.5, h * 0.1))
+    } else {
+      ctx.globalCompositeOperation = 'multiply'; ctx.globalAlpha = 0.7
+      ctx.fillRect(x, y, w, h)
+    }
+  }
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1
+  for (const n of notes) {
+    const [x, y] = vp.convertToViewportPoint(n.x, n.y)
+    drawNoteIcon(ctx, x, y, 18 * scale, hlColor(n.color))
+  }
+  ctx.restore()
+}
+export function drawNoteIcon(ctx, x, y, s, color) {
+  ctx.save()
+  ctx.fillStyle = color
+  ctx.strokeStyle = 'rgba(0,0,0,.45)'
+  ctx.lineWidth = Math.max(1, s / 18)
+  ctx.beginPath()
+  ctx.roundRect?.(x, y, s, s * 0.85, s * 0.15) ?? ctx.rect(x, y, s, s * 0.85)
+  ctx.moveTo(x + s * 0.25, y + s * 0.85); ctx.lineTo(x + s * 0.25, y + s * 1.05); ctx.lineTo(x + s * 0.5, y + s * 0.85)
+  ctx.fill(); ctx.stroke()
+  ctx.strokeStyle = 'rgba(0,0,0,.55)'
+  for (const t of [0.28, 0.48, 0.66]) { ctx.beginPath(); ctx.moveTo(x + s * 0.2, y + s * t); ctx.lineTo(x + s * 0.8, y + s * t); ctx.stroke() }
+  ctx.restore()
 }
 
 // Join the per-glyph-run rects of a selection into one rect per line fragment.

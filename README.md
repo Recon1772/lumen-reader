@@ -12,8 +12,11 @@ A small, fast, modern document reader for Windows 11, in the spirit of SumatraPD
 - **Touchpad and touch gestures:** pinch with two fingers to zoom PDFs and comics (the zoom follows your fingers and pages re-render once you stop), or to change the text size in e-books. Swipe sideways with two fingers to turn the page; in e-books an up/down swipe or one mouse-wheel notch also turns one page. Pinch-to-zoom also works on touch screens.
 - **Bookmarks:** bookmark any page with B or the toolbar button. Bookmarks are listed in the sidebar's **Marks** tab and are saved per document.
 - **Highlighter and marker pen** in six colours (yellow, green, blue, pink, orange, purple). Select text and pick a colour from the bar that pops up, or turn on the highlighter (H) to mark every selection straight away. Click a highlight to recolour it, switch between highlighter and marker (underline), copy it or delete it. Highlights survive zoom and rotation and are listed in the **Marks** tab.
+- **Notes and comments:** in PDFs, press C (or the speech-bubble button) and click anywhere on a page to leave a sticky note. Any highlight, in PDFs and e-books, can carry a comment: choose the speech bubble in the selection bar. Notes are listed in the **Marks** tab, and all highlights, comments, notes and bookmarks can be exported as a Markdown file or copied.
+- **Export PDF pages** (Ctrl+E): save the current page, all pages or a range such as `1-3, 7` as a new PDF, or as PNG / JPEG images at 96, 150 or 300 dpi. Exported PDFs keep text, links and forms, and your highlights and notes become standard PDF annotations that other readers (Acrobat, Edge, Chrome) show and can edit.
 - **Dictionary lookup:** select or double-click a word and press D (or the book icon in the selection bar) to see its definitions, pronunciation and examples. It uses the Free Dictionary API, falls back to Wiktionary (which also covers non-English books), and needs an internet connection.
-- **Themes:** Auto (follows Windows), Light, Sepia and Dark, plus a choice of accent colour.
+- **Themes:** Auto (follows Windows), Light, Sepia and Dark, plus a choice of accent colour. In the Dark and Sepia themes e-book colours are overridden, so books that hard-code black text or white backgrounds stay readable.
+- **Blue light filter** (Ctrl+L or the eye button): warms the whole window, documents included. Set its strength in Settings, or turn it on only from 8 pm to 7 am.
 - **Reading mode** (F11): full screen and distraction-free. The chrome appears when you move the mouse to the top or bottom edge.
 - **Home screen** with recent books, covers and reading progress. The app remembers your position in every file and can reopen the tabs from your last session.
 - **File associations** for every supported format. The installer is per-user, so it needs no admin rights.
@@ -42,9 +45,12 @@ A small, fast, modern document reader for Windows 11, in the spirit of SumatraPD
 | B | Bookmark the current page (again to remove) |
 | H | Highlight the selection, or turn the highlighter on / off |
 | D | Look up the selected word in the dictionary |
+| C | Add a note to a PDF page (then click where it goes) |
+| Ctrl+E | Export PDF pages as PDF or images |
 | Del | Delete the highlight you clicked |
 | F11 / F5 | Reading mode |
 | Ctrl+D | Toggle dark mode |
+| Ctrl+L | Blue light filter on / off |
 | Ctrl+, | Settings |
 | ? | Show all shortcuts |
 
@@ -93,6 +99,7 @@ index.html, src/          UI (plain JS + CSS, bundled by Vite)
   main.js                 tabs, toolbar, sidebar, search, settings, shortcuts
   pdf-viewer.js           PDF engine wrapper (pdf.js)
   book-viewer.js          EPUB/MOBI/AZW3/FB2/CBZ wrapper (foliate-js)
+  export.js               PDF page export (pdf-lib) and image export
   vendor/foliate/         vendored foliate-js (MIT)
 src-tauri/                native shell (Rust, Tauri 2): file IO, single instance,
                           file associations, Mica, tiny release profile
@@ -102,4 +109,5 @@ src-tauri/                native shell (Rust, Tauri 2): file IO, single instance
 
 - foliate-js: MIT © John Factotum (`src/vendor/foliate/LICENSE`)
 - pdf.js: Apache-2.0 © Mozilla
+- pdf-lib: MIT © Andrew Dillon
 - Tauri: MIT / Apache-2.0

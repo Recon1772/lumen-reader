@@ -88,3 +88,41 @@ export const openExternal = url => {
   if (isTauri) opener.openUrl(url)
   else window.open(url, '_blank', 'noopener')
 }
+
+/**
+ * Ask where to save a file and write it. `data` is a Uint8Array or Blob.
+ * Returns the chosen path (desktop) / file name (browser download), or null if cancelled.
+ */
+export async function saveFile(defaultName, data, filters = []) {
+  if (isTauri) {
+    const path = await dialog.save({ defaultPath: defaultName, filters })
+    if (!path) return null
+    await writeFile(path, data)
+    return path
+  }
+  download(defaultName, data)
+  return defaultName
+}
+
+/** Ask for a folder (desktop only). Returns its path, or null. */
+export async function pickFolder() {
+  if (!isTauri) return null
+  const res = await dialog.open({ directory: true, multiple: false })
+  return typeof res === 'string' ? res : null
+}
+
+export async function writeFile(path, data) {
+  const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data
+  await core.invoke('write_file', bytes, { headers: { path: encodeURIComponent(path) } })
+}
+
+export const joinPath = (dir, name) => dir.replace(/[\\/]+$/, '') + (dir.includes('\\') ? '\\' : '/') + name
+
+function download(name, data) {
+  const blob = data instanceof Blob ? data : new Blob([data])
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name })
+  document.body.append(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000)
+}

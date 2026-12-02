@@ -55,10 +55,13 @@
           <button class="icon-btn" id="btn-hl" title="Highlighter: select text to mark it (H)"><span class="hl-swatch"></span></button>
           <button class="icon-btn split-arrow" id="btn-hl-menu" title="Highlighter colour and style"></button>
         </div>
+        <button class="icon-btn pdf-only" id="btn-note" title="Add a note to the page (C)"></button>
+        <button class="icon-btn pdf-only" id="btn-export" title="Export pages as PDF or images (Ctrl+E)"></button>
       </div>
       <div class="group">
         <button class="icon-btn" id="btn-search" title="Find (Ctrl+F)"></button>
         <button class="icon-btn" id="btn-theme" title="Toggle dark mode (Ctrl+D)"></button>
+        <button class="icon-btn" id="btn-night" title="Blue light filter (Ctrl+L)"></button>
         <button class="icon-btn" id="btn-full" title="Reading mode (F11)"></button>
         <button class="icon-btn" id="btn-settings" title="Settings (Ctrl+,)"></button>
       </div>
@@ -109,10 +112,12 @@
   <div class="popover settings" id="settings-pop" role="dialog" aria-label="Settings"></div>
   <div class="popover menu" id="zoom-pop"></div>
   <div class="popover hl-pop" id="hl-pop"></div>
+  <div class="popover note-pop" id="note-pop" role="dialog" aria-label="Note"></div>
   <div class="popover dict" id="dict-pop" role="dialog" aria-label="Dictionary"></div>
   <div class="selbar" id="selbar" role="toolbar" aria-label="Selection"></div>
   <div class="drop-overlay" id="drop-overlay"><div><div class="drop-ico"></div><b>Drop to open</b><span>PDF · EPUB · MOBI · AZW3 · FB2 · CBZ</span></div></div>
   <div class="toasts" id="toasts"></div>
+  <div class="night-filter" id="night-filter" aria-hidden="true"></div>
   <dialog class="dlg" id="dlg"></dialog>
   <script type="module" src="/src/main.js"></script>
 </body>

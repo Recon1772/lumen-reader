@@ -2,7 +2,7 @@ import { icons } from './icons.js'
 import { settings, saveSettings, recents, positions, session, docKey, marks, uid, HL_COLORS, hlColor } from './store.js'
 import {
   isTauri, pickFiles, loadSource, fileExists, takeLaunchFiles, onOpenFiles, onDropPaths,
-  windowApi, basename, openExternal, FILE_EXTS,
+  windowApi, basename, openExternal, FILE_EXTS, saveFile, pickFolder, writeFile, joinPath,
 } from './platform.js'
 
 const $ = s => document.querySelector(s)
@@ -28,7 +28,7 @@ for (const [id, ic] of Object.entries({
   'btn-sidebar': 'sidebar', 'btn-open': 'open', 'btn-prev': 'left', 'btn-next': 'right',
   'btn-zoom-out': 'zoomOut', 'btn-zoom-in': 'zoomIn', 'btn-fit-width': 'fitWidth', 'btn-fit-page': 'fitPage',
   'btn-rotate': 'rotate', 'btn-spread': 'spread', 'btn-search': 'search', 'btn-full': 'fullscreen',
-  'btn-settings': 'settings', 'btn-bookmark': 'bookmark', 'btn-hl-menu': 'down', 'find-prev': 'up', 'find-next': 'down', 'find-close': 'close',
+  'btn-settings': 'settings', 'btn-bookmark': 'bookmark', 'btn-note': 'note', 'btn-export': 'export', 'btn-night': 'filter', 'btn-hl-menu': 'down', 'find-prev': 'up', 'find-next': 'down', 'find-close': 'close',
 })) $('#' + id).innerHTML = icons[ic]
 $('.find-ico').innerHTML = icons.search
 $('.drop-ico').innerHTML = icons.open
@@ -48,7 +48,7 @@ const THEMES = {
 }
 const darkMQ = matchMedia('(prefers-color-scheme: dark)')
 const effectiveTheme = () => settings.theme === 'system' ? (darkMQ.matches ? 'dark' : 'light') : settings.theme
-const themeColors = () => THEMES[effectiveTheme()]
+const themeColors = () => ({ ...THEMES[effectiveTheme()], name: effectiveTheme() })
 function applyTheme() {
   const t = effectiveTheme()
   const root = document.documentElement
@@ -59,6 +59,20 @@ function applyTheme() {
   for (const tab of tabs) if (tab.viewer?.type === 'book') tab.viewer.applySettings()
 }
 darkMQ.addEventListener('change', applyTheme)
+
+// ---------------------------------------------------------------- blue light filter
+// A warm layer multiplied over the whole window takes blue out of everything, the
+// book pages and PDFs included.
+const inEvening = () => { const hr = new Date().getHours(); return hr >= 20 || hr < 7 }
+function applyNight() {
+  const on = settings.nightFilter && (!settings.nightSchedule || inEvening())
+  const el = $('#night-filter')
+  el.style.setProperty('--night', Math.max(0.05, Math.min(0.8, settings.nightStrength)).toFixed(2))
+  el.classList.toggle('on', on)
+  $('#btn-night').classList.toggle('on', !!settings.nightFilter)
+  $('#btn-night').title = `Blue light filter: ${settings.nightFilter ? (settings.nightSchedule ? 'on from 8 pm to 7 am' : 'on') : 'off'} (Ctrl+L)`
+}
+setInterval(() => settings.nightFilter && settings.nightSchedule && applyNight(), 60000)
 
 // ---------------------------------------------------------------- tabs
 const tabs = []
@@ -127,6 +141,7 @@ async function openOne(src) {
     if (!tabs.includes(tab)) return viewer.destroy()
     tab.marks = marks.get(tab.key)
     viewer.setHighlights(tab.marks.highlights)
+    viewer.setNotes?.(tab.marks.notes)
     tab.loading = false
     tab.host.classList.remove('loading')
     tab.host.querySelector('.loader')?.remove()
@@ -171,8 +186,18 @@ function wireViewer(tab) {
   v.on('selectend', e => onSelectEnd(tab, e))
   v.on('pointerdown', hideSelbar)
   v.on('annotation-click', ({ id, rect }) => tab === active && rect && showSelbar(rect, { id }))
+  v.on('note-click', ({ id, rect }) => { if (tab === active) { setNoteMode(false); openNoteEditor({ kind: 'note', id }, rect) } })
   if (v.type === 'pdf') {
-    v.scroller.addEventListener('pointerup', e => { if (e.button === 0) setTimeout(() => onSelectEnd(tab, e), 0) })
+    // note mode: the next click on a page drops a note there
+    v.scroller.addEventListener('click', e => {
+      if (!noteMode || tab !== active || e.button !== 0) return
+      const at = v.pointToPdf(e.clientX, e.clientY)
+      if (!at) return
+      e.preventDefault()
+      e.stopPropagation()
+      addNote(at)
+    }, true)
+    v.scroller.addEventListener('pointerup', e => { if (e.button === 0 && !noteMode) setTimeout(() => onSelectEnd(tab, e), 0) })
     v.scroller.addEventListener('scroll', hideSelbar, { passive: true })
   }
   v.on('click', () => { closePopovers(); if (document.documentElement.classList.contains('reading')) toggleChrome() })
@@ -186,6 +211,8 @@ function activate(tab) {
   active = tab
   closeFind(true)
   hideSelbar()
+  closeNoteEditor()
+  if (noteMode) setNoteMode(false)
   $('#home').classList.toggle('active', !tab)
   if (tab) {
     tab.host.classList.add('active')
@@ -325,6 +352,9 @@ const act = {
   bookmark: () => toggleBookmark(),
   highlight: () => active?.viewer?.selectionRect?.() ? addHighlight() : setHlMode(),
   define: () => defineSelection(),
+  note: () => active?.viewer?.type === 'pdf' && !active.loading && setNoteMode(),
+  export: () => active?.viewer?.type === 'pdf' && !active.loading && showExport(),
+  night: () => { settings.nightFilter = !settings.nightFilter; saveSettings(); applyNight(); renderSettings(); toast(`Blue light filter ${settings.nightFilter ? 'on' : 'off'}`, 'mini') },
 }
 
 const bind = (id, fn) => $('#' + id)?.addEventListener('click', () => fn())
@@ -335,7 +365,7 @@ bind('btn-fit-width', act.fitWidth); bind('btn-fit-page', act.fitPage)
 bind('btn-rotate', act.rotate); bind('btn-spread', act.spread)
 bind('btn-sidebar', act.sidebar); bind('btn-search', act.find); bind('btn-theme', act.theme)
 bind('btn-full', act.fullscreen); bind('btn-settings', act.settings)
-bind('btn-bookmark', act.bookmark); bind('btn-hl', () => setHlMode())
+bind('btn-bookmark', act.bookmark); bind('btn-note', act.note); bind('btn-export', act.export); bind('btn-night', act.night); bind('btn-hl', () => setHlMode())
 $('#btn-hl-menu').addEventListener('click', e => { renderHlPop(); togglePopover($('#hl-pop'), e.currentTarget) })
 bind('btn-font-inc', () => changeFont(1)); bind('btn-font-dec', () => changeFont(-1))
 bind('win-min', windowApi.minimize); bind('win-max', windowApi.toggleMaximize); bind('win-close', windowApi.close)
@@ -800,6 +830,124 @@ function commitHighlights(tab) {
   if (tab === active) renderMarks()
 }
 
+// ---- notes: comments on highlights (all formats) and sticky notes on PDF pages
+let noteMode = false
+function setNoteMode(on) {
+  noteMode = on ?? !noteMode
+  $('#btn-note').classList.toggle('on', noteMode)
+  document.documentElement.classList.toggle('note-mode', noteMode)
+  if (noteMode) { setHlMode(false); toast('Click on the page where the note should go (Esc to cancel)', 'mini') }
+}
+function addNote(at) {
+  const tab = active
+  if (!tab?.marks) return
+  setNoteMode(false)
+  const note = { id: uid(), ...at, text: '', color: settings.noteColor ?? 'yellow', created: Date.now() }
+  tab.marks.notes.push(note)
+  commitNotes(tab)
+  requestAnimationFrame(() => {
+    const pin = tab.host.querySelector(`.note-pin[data-id="${note.id}"]`)
+    openNoteEditor({ kind: 'note', id: note.id, fresh: true }, pin?.getBoundingClientRect())
+  })
+}
+function commitNotes(tab) {
+  saveMarks(tab)
+  tab.viewer.setNotes?.(tab.marks.notes)
+  if (tab === active) renderMarks()
+}
+function findNoteTarget(t, tab = active) {
+  return t.kind === 'note' ? tab?.marks?.notes.find(x => x.id === t.id) : tab?.marks?.highlights.find(x => x.id === t.id)
+}
+// the editor writes straight into the note; an empty new note is dropped when it closes
+const notePop = $('#note-pop')
+let noteTarget = null
+function openNoteEditor(target, rect) {
+  const tab = active
+  const item = findNoteTarget(target, tab)
+  if (!item) return
+  closeNoteEditor()
+  closePopovers()
+  hideSelbar()
+  noteTarget = { ...target, tab }
+  const isNote = target.kind === 'note'
+  const text = h('textarea', { placeholder: isNote ? 'Write a note…' : 'Add a comment to this highlight…', rows: 5, spellcheck: 'true' })
+  text.value = (isNote ? item.text : item.note) ?? ''
+  const save = debounce(() => {
+    if (isNote) item.text = text.value
+    else item.note = text.value.trim() ? text.value : undefined
+    isNote ? commitNotes(tab) : commitHighlights(tab)
+  }, 300)
+  text.addEventListener('input', save)
+  text.addEventListener('keydown', e => {
+    e.stopPropagation()
+    if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); closeNoteEditor() }
+  })
+  notePop._save = () => {
+    if (isNote) item.text = text.value
+    else item.note = text.value.trim() ? text.value : undefined
+  }
+  notePop.innerHTML = ''
+  notePop.append(
+    h('div', { class: 'note-head' },
+      h('span', { class: 'note-ico', html: icons.note }),
+      h('b', {}, isNote ? `Note · page ${item.page}` : 'Comment'),
+      h('div', { class: 'spacer' }),
+      h('span', { class: 'note-date' }, new Date(item.created ?? Date.now()).toLocaleDateString())),
+    isNote ? null : h('div', { class: 'note-quote', style: `--c:${hlColor(item.color)}` }, (item.text ?? '').slice(0, 180)),
+    text,
+    h('div', { class: 'note-foot' },
+      h('div', { class: 'sel-colors' }, Object.entries(HL_COLORS).map(([name, c]) => h('button', {
+        class: 'dot' + (item.color === name ? ' on' : ''), style: `--c:${c}`, title: name,
+        onclick: e => {
+          item.color = name
+          if (isNote) settings.noteColor = name, saveSettings()
+          for (const d of notePop.querySelectorAll('.dot')) d.classList.toggle('on', d === e.currentTarget)
+          notePop._save(); isNote ? commitNotes(tab) : commitHighlights(tab)
+        },
+      }))),
+      h('div', { class: 'spacer' }),
+      h('button', { class: 'icon-btn sm danger', title: isNote ? 'Delete note' : 'Delete highlight', html: icons.trash, onclick: () => {
+        if (isNote) { tab.marks.notes = tab.marks.notes.filter(x => x !== item); commitNotes(tab) }
+        else updateHighlight(item.id, null)
+        noteTarget = null
+        closeNoteEditor()
+      } }),
+      h('button', { class: 'btn primary sm', onclick: () => closeNoteEditor() }, 'Done')))
+  notePop.classList.add('open')
+  placeNear(notePop, rect ?? { left: innerWidth / 2, right: innerWidth / 2, top: innerHeight / 3, bottom: innerHeight / 3 })
+  text.focus()
+  text.setSelectionRange(text.value.length, text.value.length)
+}
+function closeNoteEditor() {
+  if (!notePop.classList.contains('open')) return
+  notePop.classList.remove('open')
+  const t = noteTarget
+  noteTarget = null
+  if (t) {
+    notePop._save?.()
+    const item = findNoteTarget(t, t.tab)
+    if (t.kind === 'note' && item && !item.text?.trim() && t.fresh) t.tab.marks.notes = t.tab.marks.notes.filter(x => x !== item)
+    if (t.kind === 'note') commitNotes(t.tab)
+    else if (t.tab.marks) commitHighlights(t.tab)
+  }
+  if (notePop.contains(document.activeElement)) document.activeElement.blur()
+  active?.viewer?.focus?.()
+}
+document.addEventListener('pointerdown', e => {
+  if (notePop.classList.contains('open') && !e.target.closest('#note-pop, .note-pin')) closeNoteEditor()
+}, true)
+function commentSelection(hlId, rect) {
+  const tab = active
+  if (!tab?.marks) return
+  let id = hlId
+  if (!id) {
+    const before = new Set(tab.marks.highlights.map(x => x.id))
+    addHighlight()
+    id = tab.marks.highlights.find(x => !before.has(x.id))?.id
+  }
+  if (id) openNoteEditor({ kind: 'hl', id }, rect)
+}
+
 // floating bar over a selection / an existing highlight
 const selbar = $('#selbar')
 let selState = null
@@ -837,6 +985,7 @@ function showSelbar(rect, state) {
     btn('underline', 'Marker pen (underline)', () => setStyle('underline'), style === 'underline' ? 'on' : ''),
     h('span', { class: 'sep' }),
     btn('copy', 'Copy (Ctrl+C)', () => { copyText(hl?.text ?? active.viewer.getSelectionText()); hideSelbar() }),
+    btn('note', hl?.note ? 'Edit comment' : 'Add comment', () => commentSelection(hl?.id, rect), hl?.note ? 'on' : ''),
     btn('dict', 'Define (D)', () => { const t = hl?.text ?? active.viewer.getSelectionText(); hideSelbar(); defineWord(t, rect) }),
     ...(hl ? [btn('trash', 'Delete highlight (Del)', () => { updateHighlight(hl.id, null); hideSelbar() }, 'danger')] : []),
   )
@@ -873,10 +1022,15 @@ function renderMarks() {
   pane.innerHTML = ''
   const tab = active, v = tab?.viewer
   if (!tab || tab.loading || !tab.marks) return
-  const { bookmarks, highlights } = tab.marks
+  const { bookmarks, highlights, notes } = tab.marks
   const pct = f => Math.round((f ?? 0) * 100) + '%'
   const del = fn => h('button', { class: 'mark-x', title: 'Delete', html: icons.close, onclick: e => { e.stopPropagation(); fn() } })
   const head = (title, n, extra) => h('div', { class: 'marks-head' }, h('b', {}, title), h('span', {}, n ? String(n) : ''), h('div', { class: 'spacer' }), extra)
+
+  if (bookmarks.length || highlights.length || notes.length)
+    pane.append(h('div', { class: 'marks-tools' },
+      h('button', { class: 'link', title: 'Save bookmarks, highlights and notes as a Markdown file', onclick: () => exportMarksMarkdown(tab) }, 'Export as text'),
+      h('button', { class: 'link', title: 'Copy all highlights and notes', onclick: () => copyText(marksMarkdown(tab)) }, 'Copy all')))
 
   const bms = [...bookmarks].sort((a, b) => (a.fraction ?? 0) - (b.fraction ?? 0))
   pane.append(head('Bookmarks', bms.length,
@@ -898,8 +1052,189 @@ function renderMarks() {
   for (const x of hls) {
     pane.append(h('div', { class: `mark-row hl ${x.style}`, style: `--c:${hlColor(x.color)}`, onclick: () => v.goToHighlight(x) },
       h('div', { class: 'mark-quote' }, h('span', {}, x.text || '…')),
+      x.note ? h('div', { class: 'mark-note', title: 'Edit comment', onclick: e => { e.stopPropagation(); openNoteEditor({ kind: 'hl', id: x.id }, e.currentTarget.getBoundingClientRect()) } }, x.note) : null,
       h('div', { class: 'mark-meta' }, v.type === 'pdf' ? `Page ${x.page}` : [x.label, pct(x.fraction)].filter(Boolean).join(' · ')),
       del(() => updateHighlight(x.id, null))))
+  }
+
+  if (v.type !== 'pdf') return
+  const ns = [...notes].sort((a, b) => a.page - b.page || b.y - a.y)
+  pane.append(head('Notes', ns.length, h('button', { class: 'link', onclick: () => setNoteMode(true) }, '+ Add note')))
+  if (!ns.length) pane.append(h('div', { class: 'marks-empty' }, 'Press ', h('kbd', {}, 'C'), ' and click on a page to leave a note there.'))
+  for (const n of ns) {
+    const row = h('div', { class: 'mark-row note', style: `--c:${hlColor(n.color)}`, onclick: () => {
+      v.goToNote(n)
+      setTimeout(() => {
+        const pin = tab.host.querySelector(`.note-pin[data-id="${n.id}"]`)
+        openNoteEditor({ kind: 'note', id: n.id }, pin?.getBoundingClientRect() ?? row.getBoundingClientRect())
+      }, 250)
+    } },
+      h('span', { class: 'mark-ico', html: icons.note }),
+      h('div', { class: 'mark-quote' }, h('span', {}, n.text?.trim() || 'Empty note')),
+      h('div', { class: 'mark-meta' }, `Page ${n.page}`),
+      del(() => { tab.marks.notes = tab.marks.notes.filter(x => x !== n); commitNotes(tab) }))
+    pane.append(row)
+  }
+}
+
+function marksMarkdown(tab) {
+  const v = tab.viewer, m = tab.marks
+  const where = x => v.type === 'pdf' ? `p. ${x.page}` : [x.label, Math.round((x.fraction ?? 0) * 100) + '%'].filter(Boolean).join(', ')
+  const quote = t => (t ?? '').split('\n').map(l => '> ' + l).join('\n')
+  const out = [`# ${tab.title}`, '']
+  if (v.metadata?.author) out.push(`*${v.metadata.author}*`, '')
+  const hls = [...m.highlights].sort(v.type === 'pdf' ? (a, b) => a.page - b.page || (b.rects[0]?.[3] ?? 0) - (a.rects[0]?.[3] ?? 0) : (a, b) => v.compare(a, b))
+  if (hls.length) {
+    out.push('## Highlights', '')
+    for (const x of hls) {
+      out.push(quote(x.text), '', `— ${where(x)}`, '')
+      if (x.note) out.push(`**Comment:** ${x.note}`, '')
+    }
+  }
+  if (m.notes?.length) {
+    out.push('## Notes', '')
+    for (const n of [...m.notes].sort((a, b) => a.page - b.page || b.y - a.y)) out.push(`- **p. ${n.page}:** ${(n.text ?? '').trim() || '(empty)'}`)
+    out.push('')
+  }
+  if (m.bookmarks.length) {
+    out.push('## Bookmarks', '')
+    for (const b of [...m.bookmarks].sort((a, b) => (a.fraction ?? 0) - (b.fraction ?? 0))) out.push(`- ${b.label}${v.type === 'pdf' ? '' : ` (${Math.round((b.fraction ?? 0) * 100)}%)`}`)
+    out.push('')
+  }
+  return out.join('\n')
+}
+const safeName = s => String(s || 'document').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'document'
+async function exportMarksMarkdown(tab) {
+  try {
+    const path = await saveFile(`${safeName(tab.title)} - notes.md`, new TextEncoder().encode(marksMarkdown(tab)), [{ name: 'Markdown', extensions: ['md'] }])
+    if (path) toast('Saved ' + basename(path), 'mini')
+  } catch (e) { console.error(e); toast('Couldn’t save: ' + (e?.message ?? e), 'error') }
+}
+
+// ---------------------------------------------------------------- export pages (PDF)
+async function showExport() {
+  const tab = active, v = tab.viewer
+  closePopovers(); hideSelbar(); closeNoteEditor()
+  const { parseRange, rangeLabel, exportPdf, exportImages } = await import('./export.js')
+  const dlg = $('#dlg')
+  const total = v.total, cur = v.page
+  let which = 'current'
+  const rangeInput = h('input', { type: 'text', placeholder: `e.g. 1-3, 5, ${Math.min(total, 8)}-`, spellcheck: 'false' })
+  const radio = (val, label, extra) => h('label', { class: 'radio' },
+    Object.assign(h('input', { type: 'radio', name: 'which', value: val, onchange: () => { which = val; update() } }), { checked: which === val }),
+    h('span', {}, label), extra)
+  const fmtSeg = h('div', { class: 'seg' })
+  const dpiSeg = h('div', { class: 'seg' })
+  const dpiRow = h('div', { class: 'row' }, h('label', {}, 'Resolution'), dpiSeg)
+  const marksBox = Object.assign(h('input', { type: 'checkbox', onchange: e => { settings.exportMarks = e.target.checked; saveSettings(); update() } }), { checked: settings.exportMarks })
+  const hint = h('p', { class: 'hint' })
+  const go = h('button', { class: 'btn primary', type: 'submit' }, 'Export')
+  const hasMarks = (tab.marks?.highlights.length || 0) + (tab.marks?.notes.length || 0) > 0
+  function segs() {
+    fmtSeg.innerHTML = ''
+    for (const [k, l] of [['pdf', 'PDF'], ['png', 'PNG'], ['jpeg', 'JPEG']])
+      fmtSeg.append(h('button', { type: 'button', class: settings.exportFormat === k ? 'on' : '', onclick: () => { settings.exportFormat = k; saveSettings(); segs(); update() } }, l))
+    dpiSeg.innerHTML = ''
+    for (const d of [96, 150, 300])
+      dpiSeg.append(h('button', { type: 'button', class: settings.exportDpi === d ? 'on' : '', onclick: () => { settings.exportDpi = d; saveSettings(); segs(); update() } }, d + ' dpi'))
+  }
+  const pages = () => which === 'current' ? [cur] : which === 'all' ? Array.from({ length: total }, (_, i) => i + 1) : parseRange(rangeInput.value, total)
+  function update() {
+    dpiRow.style.display = settings.exportFormat === 'pdf' ? 'none' : ''
+    const p = pages()
+    if (!p) { hint.textContent = 'Use page numbers and ranges such as 1-3, 5'; go.disabled = true; return }
+    if (!p.length) { hint.textContent = `Choose pages between 1 and ${total}`; go.disabled = true; return }
+    go.disabled = false
+    const img = settings.exportFormat !== 'pdf'
+    hint.textContent = img
+      ? `${p.length} image${p.length > 1 ? 's' : ''}${p.length > 1 ? (isTauri ? ', saved into a folder you choose' : ', downloaded one by one') : ''}`
+      : `A PDF with ${p.length} page${p.length > 1 ? 's' : ''}.${settings.exportMarks && hasMarks ? ' Highlights and notes become PDF annotations that other readers can show and edit.' : ''}`
+  }
+  rangeInput.addEventListener('input', update)
+  rangeInput.addEventListener('focus', () => {
+    if (which === 'range') return
+    which = 'range'
+    dlg.querySelector('input[value=range]').checked = true
+    update()
+  })
+  rangeInput.addEventListener('keydown', e => e.stopPropagation())
+  segs()
+  dlg.innerHTML = ''
+  const form = h('form', { method: 'dialog', class: 'export' },
+    h('h3', {}, 'Export pages'),
+    h('div', { class: 'row top' }, h('label', {}, 'Pages'), h('div', { class: 'radios' },
+      radio('current', `Current page (${v.viewer.currentPageLabel || cur})`),
+      radio('all', `All pages (${total})`),
+      radio('range', 'Pages', rangeInput))),
+    h('div', { class: 'row' }, h('label', {}, 'Format'), fmtSeg),
+    dpiRow,
+    h('label', { class: 'switch' }, h('span', {}, 'Include my highlights and notes'), marksBox, h('i')),
+    hint,
+    h('div', { class: 'actions' }, h('button', { class: 'btn', value: 'cancel', type: 'submit' }, 'Cancel'), go))
+  form.addEventListener('submit', e => {
+    if (e.submitter !== go) return
+    e.preventDefault()
+    const p = pages()
+    if (p?.length) { dlg.close(); runExport(p) }
+  })
+  dlg.append(form)
+  dlg.onclose = null
+  update()
+  dlg.showModal()
+  go.focus()
+
+  async function runExport(list) {
+    const base = safeName(tab.title)
+    const label = list.length === total ? ' (copy)' : list.length === 1 ? ` - page ${list[0]}` : ` - pages ${rangeLabel(list).replace(/, /g, ',')}`
+    const marks = settings.exportMarks
+    const fmt = settings.exportFormat
+    const progress = progressToast('Exporting…')
+    try {
+      if (fmt === 'pdf') {
+        const bytes = await exportPdf(v, list, { marks, title: tab.title, onProgress: (i, n) => progress(`Exporting page ${Math.min(i + 1, n)} of ${n}…`) })
+        progress(null)
+        const path = await saveFile(`${base}${label}.pdf`, bytes, [{ name: 'PDF', extensions: ['pdf'] }])
+        if (path) toast('Saved ' + basename(path))
+        return
+      }
+      const ext = fmt === 'jpeg' ? 'jpg' : 'png'
+      const filters = [{ name: fmt.toUpperCase(), extensions: [ext] }]
+      let dir = null
+      if (list.length > 1 && isTauri) {
+        progress(null)
+        dir = await pickFolder()
+        if (!dir) return
+      }
+      const status = dir ? progressToast('Exporting…') : progress
+      let i = 0, last
+      try {
+        for await (const { page, blob } of exportImages(v, list, { format: fmt, dpi: settings.exportDpi, marks })) {
+          status(`Exporting page ${++i} of ${list.length}…`)
+          const name = `${base} - page ${page}.${ext}`
+          if (dir) await writeFile(last = joinPath(dir, name), blob)
+          else if (list.length > 1) last = await saveFile(name, blob, filters) // browser: one download each
+          else {
+            status(null)
+            last = await saveFile(name, blob, filters)
+            if (!last) return
+          }
+        }
+      } finally { status(null) }
+      toast(list.length > 1 ? `Saved ${list.length} images${dir ? ' to ' + basename(dir) : ''}` : 'Saved ' + basename(last))
+    } catch (e) {
+      console.error(e)
+      toast('Export failed: ' + (e?.message ?? e), 'error')
+    } finally { progress(null) }
+  }
+}
+// a toast that stays until it is given null
+function progressToast(msg) {
+  let el = h('div', { class: 'toast progress' }, h('div', { class: 'spinner' }), h('span', {}, msg))
+  $('#toasts').append(el)
+  return m => {
+    if (!el) return
+    if (m == null) { const e = el; el = null; e.classList.add('out'); setTimeout(() => e.remove(), 300) }
+    else el.querySelector('span').textContent = m
   }
 }
 
@@ -1021,6 +1356,7 @@ function togglePopover(pop, anchor) {
 }
 function closePopovers() {
   for (const p of $$('.popover.open')) {
+    if (p === notePop) continue
     p.classList.remove('open')
     if (p.contains(document.activeElement)) { document.activeElement.blur(); active?.viewer?.focus?.() }
   }
@@ -1059,6 +1395,13 @@ function renderSettings() {
   pop.append(
     h('h3', {}, 'Appearance'),
     row('Theme', seg('theme', [['system', 'Auto'], ['light', 'Light'], ['sepia', 'Sepia'], ['dark', 'Dark']], applyTheme)),
+    toggle('nightFilter', 'Blue light filter', applyNight),
+    row('Warmth', (() => {
+      const el = slider('nightStrength', 0.1, 0.7, 0.05, v => Math.round(v * 100) + '%')
+      el.querySelector('input').addEventListener('input', applyNight)
+      return el
+    })()),
+    toggle('nightSchedule', 'Only in the evening (8 pm – 7 am)', applyNight),
     row('Accent', h('div', { class: 'swatches' }, ACCENTS.map(c => h('button', {
       class: settings.accent === c ? 'on' : '', style: `--c:${c}`, title: c,
       onclick: () => { settings.accent = c; saveSettings(); applyTheme(); renderSettings(true) },
@@ -1163,7 +1506,8 @@ function showShortcuts() {
     ['Ctrl+G', 'Go to page'], ['Ctrl+F', 'Find'], ['F3 / Shift+F3', 'Next / previous match'],
     ['+ / −', 'Zoom (PDF) · text size (books)'], ['Ctrl+0', 'Fit page'], ['Ctrl+1', 'Actual size'], ['Ctrl+2', 'Fit width'],
     ['Ctrl+6', 'Two-page view'], ['Ctrl+R', 'Rotate'], ['F9 / Ctrl+B', 'Contents sidebar'], ['F11 / F5', 'Reading mode'],
-    ['Ctrl+D', 'Dark mode'], ['Ctrl+,', 'Settings'],
+    ['Ctrl+D', 'Dark mode'], ['Ctrl+L', 'Blue light filter'], ['Ctrl+,', 'Settings'],
+    ['C', 'Add a note to a PDF page'], ['Ctrl+E', 'Export PDF pages'],
     ['B', 'Bookmark this page'], ['H', 'Highlight selection · highlighter on/off'], ['D', 'Look up selected word'],
     ['Del', 'Delete selected highlight'], ['Esc', 'Close popup · highlighter off'],
   ]
@@ -1179,6 +1523,8 @@ function showShortcuts() {
 function onKey(e) {
   const t = e.target
   if (t.matches?.('input:not([type=checkbox]):not([type=range]), textarea, select, [contenteditable]')) {
+    // never let the webview zoom the whole window, even while typing
+    if ((e.ctrlKey || e.metaKey) && ['=', '+', '-', '0'].includes(e.key)) e.preventDefault()
     if (!(e.ctrlKey && ['o', 'w', 'Tab'].includes(e.key))) return
   }
   if ($('#dlg').open) return
@@ -1199,6 +1545,8 @@ function onKey(e) {
       case 'b': return run(act.sidebar)
       case 'd': return run(act.theme)
       case ',': return run(act.settings)
+      case 'e': return run(act.export)
+      case 'l': return run(act.night)
       case '=': case '+': return run(act.zoomIn)
       case '-': return run(act.zoomOut)
       case '0': return run(act.fitPage)
@@ -1217,7 +1565,8 @@ function onKey(e) {
     case 'F3': return run(() => { if (!findbar.classList.contains('open')) openFind(); else runFind(e.shiftKey, true) })
     case 'F7': case 'F1': return e.preventDefault()
     case 'Escape':
-      if (selbar.classList.contains('open') || $('.popover.open')) return run(() => { hideSelbar(); closePopovers() })
+      if (selbar.classList.contains('open') || $('.popover.open')) return run(() => { hideSelbar(); closePopovers(); closeNoteEditor() })
+      if (noteMode) return run(() => setNoteMode(false))
       if (hlMode) return run(() => setHlMode(false))
       if (findbar.classList.contains('open')) return run(() => closeFind())
       if (document.documentElement.classList.contains('reading')) return run(() => toggleReading(false))
@@ -1238,6 +1587,7 @@ function onKey(e) {
     case 'b': case 'B': return run(act.bookmark)
     case 'h': case 'H': return run(act.highlight)
     case 'd': case 'D': return run(act.define)
+    case 'c': case 'C': return pdf && run(act.note)
     case 'Delete': if (selState?.id) return run(() => { updateHighlight(selState.id, null); hideSelbar() }); return
   }
   if (!pdf) {
@@ -1257,7 +1607,10 @@ document.addEventListener('keydown', onKey)
 
 // Block browser-ish behaviours in the desktop app
 if (isTauri) document.addEventListener('contextmenu', e => { if (!e.target.closest('input, textarea')) e.preventDefault() })
-document.addEventListener('wheel', e => { if (e.ctrlKey && !e.target.closest('.pdf-scroll')) e.preventDefault() }, { passive: false })
+// Ctrl+wheel and touchpad pinch must never zoom the whole window. The viewers handle the
+// gesture themselves; this catches it everywhere else (toolbar, sidebar, home screen).
+addEventListener('wheel', e => { if (e.ctrlKey) e.preventDefault() }, { passive: false, capture: true })
+// (touchscreen pinch is blocked by `touch-action: pan-x pan-y` on the body)
 
 // ---------------------------------------------------------------- drag & drop
 const overlay = $('#drop-overlay')
@@ -1280,6 +1633,7 @@ if (!onDropPaths(onDropped, showDrop)) {
 
 // ---------------------------------------------------------------- boot
 applyTheme()
+applyNight()
 updateHlButton()
 activate(null)
 onOpenFiles(openPaths)

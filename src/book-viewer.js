@@ -185,11 +185,23 @@ export class BookDocView {
   css() {
     const s = this.settings, t = this.theme()
     const font = FONTS[s.fontFamily]
+    // Publishers often hard-code black text and white backgrounds. In the dark and sepia
+    // themes those are overridden, otherwise the text is unreadable on the page colour.
+    const force = t.name !== 'light'
     return `
       @namespace epub "http://www.idpf.org/2007/ops";
-      html { color-scheme: ${t.dark ? 'dark' : 'light'}; color: ${t.fg}; background: ${t.bg} !important; touch-action: pan-x pan-y; }
+      html { color-scheme: ${t.dark ? 'dark' : 'light'}; color: ${t.fg} !important; background: ${t.bg} !important; touch-action: pan-x pan-y; }
       html, body { font-size: ${s.fontSize}px !important; }
-      body * { color: inherit; }
+      body { background: transparent !important; color: ${t.fg} ${force ? '!important' : ''}; }
+      body * { color: inherit ${force ? '!important' : ''}; }
+      ${force ? `
+      body *:not(img):not(svg):not(svg *):not(video):not(canvas):not(mark) {
+        background-color: transparent !important; background-image: none !important;
+        border-color: ${t.dark ? 'rgba(255,255,255,.18)' : 'rgba(74,59,42,.25)'} !important;
+        text-shadow: none !important; -webkit-text-fill-color: currentColor !important;
+      }
+      a:link *, a:visited * { color: inherit !important; }
+      svg text { fill: currentColor; }` : ''}
       ${font ? `body, p, li, blockquote, dd, div, span, a { font-family: ${font} !important; }` : ''}
       p, li, blockquote, dd {
         line-height: ${s.lineHeight} !important;
@@ -199,10 +211,11 @@ export class BookDocView {
       }
       [align="left"] { text-align: left; } [align="right"] { text-align: right; }
       [align="center"] { text-align: center; }
-      a:link, a:visited { color: ${t.link}; }
+      a:link, a:visited { color: ${t.link} ${force ? '!important' : ''}; }
       pre { white-space: pre-wrap !important; }
       img, svg { max-width: 100%; }
-      ${t.dark ? 'img:not([src*=".svg"]) { filter: brightness(.9); }' : ''}
+      /* line art and formulas are often black on transparent: give them a light card */
+      ${t.dark ? 'img:not([src*=".svg"]) { filter: brightness(.88); } img, svg:not(:root) { background-color: #ececec; border-radius: 2px; }' : ''}
       ::selection { background: ${t.selection}; }
       aside[epub|type~="endnote"], aside[epub|type~="footnote"],
       aside[epub|type~="note"], aside[epub|type~="rearnote"] { display: none; }

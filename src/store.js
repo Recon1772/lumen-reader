@@ -20,6 +20,12 @@ const DEFAULT_SETTINGS = {
   restoreTabs: true,
   hlColor: 'yellow',        // last highlighter colour
   hlStyle: 'highlight',     // highlight | underline (marker pen)
+  nightFilter: false,       // blue light filter
+  nightStrength: 0.35,      // 0.1 .. 0.7
+  nightSchedule: false,     // only between 20:00 and 07:00
+  exportFormat: 'pdf',      // pdf | png | jpeg
+  exportDpi: 150,
+  exportMarks: true,
 }
 
 export const settings = { ...DEFAULT_SETTINGS, ...get('lumen.settings', {}) }
@@ -59,13 +65,14 @@ export const session = {
 
 export const docKey = (name, size, path) => path ? 'p:' + path.toLowerCase() : `f:${name}:${size}`
 
-// Per-document bookmarks and highlights: { bookmarks: [...], highlights: [...] }
+// Per-document marks: { bookmarks: [...], highlights: [...], notes: [...] }
+// Highlights may carry a comment (`note`); notes are sticky notes on PDF pages.
 export const marks = {
   get: key => {
     const m = get('lumen.marks.' + key, null) ?? {}
-    return { bookmarks: m.bookmarks ?? [], highlights: m.highlights ?? [] }
+    return { bookmarks: m.bookmarks ?? [], highlights: m.highlights ?? [], notes: m.notes ?? [] }
   },
-  set: (key, v) => (v.bookmarks.length || v.highlights.length)
+  set: (key, v) => (v.bookmarks.length || v.highlights.length || v.notes?.length)
     ? set('lumen.marks.' + key, v)
     : safe(() => localStorage.removeItem('lumen.marks.' + key)),
 }
